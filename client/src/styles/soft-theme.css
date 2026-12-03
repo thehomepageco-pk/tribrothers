@@ -2394,17 +2394,17 @@ th.checkbox-col input {
 .toolbar-row {
   display: flex;
   flex-wrap: wrap;
-  gap: 12px;
-  width: 100%;
-  align-items: end;
+  gap: 10px;
+  width: auto;
+  align-items: flex-end;
 }
 
 .toolbar-group {
   display: flex;
   flex-direction: column;
-  gap: 4px;
-  min-width: 160px;
-  flex: 1 1 160px; /* grow horizontally on desktop; never stretch tall on mobile */
+  gap: 6px;
+  min-width: 0;
+  flex: 0 0 auto;
 }
 
 .toolbar-group label {
@@ -3278,18 +3278,21 @@ th.checkbox-col input {
 
 /* —— Toolbar / bulk —— */
 .list-toolbar .toolbar-search {
-  flex: 2;
+  flex: 0 1 260px;
+  width: 260px;
   min-width: 200px;
+  max-width: 320px;
 }
 
 .list-toolbar .toolbar-compact {
-  flex: 0 1 180px;
+  flex: 0 0 148px;
+  width: 148px;
 }
 
 .toolbar-actions {
   display: flex;
-  align-items: flex-end;
-  margin-left: auto;
+  align-items: center;
+  margin-left: 0;
   flex-shrink: 0;
   gap: 8px;
   padding-bottom: 0;
@@ -3826,25 +3829,29 @@ th.checkbox-col input {
 .soft-main .toolbar-row {
   display: flex;
   flex-wrap: wrap;
-  gap: 12px;
-  width: 100%;
+  gap: 10px;
+  width: auto;
   align-items: flex-end;
 }
 
 .soft-main .toolbar-group {
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: 6px;
   min-width: 0;
-  flex: 1 1 160px;
+  flex: 0 0 auto;
 }
 
 .soft-main .toolbar-group.toolbar-compact {
-  flex: 0 1 180px;
+  flex: 0 0 148px;
+  width: 148px;
 }
 
 .soft-main .toolbar-group.toolbar-search {
-  flex: 2 1 220px;
+  flex: 0 1 260px;
+  width: 260px;
+  min-width: 200px;
+  max-width: 320px;
 }
 
 .soft-main .toolbar-group label,
@@ -3928,8 +3935,8 @@ th.checkbox-col input {
 
 @media (min-width: 961px) {
   .soft-main .toolbar-actions {
-    align-items: flex-end;
-    margin-left: auto;
+    align-items: center;
+    margin-left: 0;
     flex-shrink: 0;
   }
 }
@@ -4436,73 +4443,59 @@ th.checkbox-col input {
   margin-bottom: 4px;
 }
 
-/* —— List toolbar: equal control heights + stable filter/actions layout —— */
+/* —— List toolbar: packed left, equal heights, no stretched gaps —— */
 .soft-main .list-toolbar,
 .soft-main .products-toolbar.list-toolbar,
 .soft-main .suppliers-toolbar.list-toolbar,
 .soft-main .clients-toolbar.list-toolbar {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: flex-end;
-  gap: 12px 16px;
+  display: flex !important;
+  flex-wrap: wrap !important;
+  align-items: flex-end !important;
+  justify-content: flex-start !important;
+  gap: 10px !important;
   width: 100%;
   box-sizing: border-box;
 }
 
-.soft-main .list-toolbar .toolbar-row {
-  display: flex;
-  flex: 1 1 520px;
-  flex-wrap: wrap;
-  align-items: flex-end;
-  gap: 10px 12px;
-  min-width: 0;
-  width: auto;
-  margin: 0;
-}
-
-.soft-main .list-toolbar > .toolbar-actions {
-  display: flex;
-  flex: 0 0 auto;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: flex-end;
-  gap: 8px;
-  margin: 0 0 0 auto;
-  padding: 0;
-  align-self: flex-end;
+/* Flatten wrapper so filters + CTA share one wrap context */
+.soft-main .list-toolbar > .toolbar-row {
+  display: contents;
 }
 
 .soft-main .list-toolbar .toolbar-group {
-  display: flex;
-  flex-direction: column;
-  justify-content: flex-end;
-  gap: 6px;
-  min-width: 0;
-  flex: 1 1 148px;
+  display: flex !important;
+  flex-direction: column !important;
+  justify-content: flex-end !important;
+  align-items: stretch !important;
+  gap: 6px !important;
+  margin: 0 !important;
+  min-width: 0 !important;
+  flex: 0 0 auto !important;
 }
 
 .soft-main .list-toolbar .toolbar-group.toolbar-search {
-  flex: 1.5 1 220px;
-  min-width: 200px;
-  max-width: 340px;
+  flex: 0 1 260px !important;
+  width: 260px !important;
+  min-width: 200px !important;
+  max-width: 300px !important;
 }
 
 .soft-main .list-toolbar .toolbar-group.toolbar-compact {
-  flex: 1 1 148px;
-  min-width: 136px;
-  max-width: 200px;
+  flex: 0 0 148px !important;
+  width: 148px !important;
+  max-width: 148px !important;
 }
 
 .soft-main .list-toolbar .toolbar-group label {
-  display: block;
-  margin: 0;
-  height: 1rem;
-  line-height: 1rem;
-  font-size: 0.68rem;
-  font-weight: 700;
-  letter-spacing: 0.05em;
-  text-transform: uppercase;
-  color: var(--text-muted);
+  display: block !important;
+  margin: 0 !important;
+  height: 1rem !important;
+  line-height: 1rem !important;
+  font-size: 0.68rem !important;
+  font-weight: 700 !important;
+  letter-spacing: 0.05em !important;
+  text-transform: uppercase !important;
+  color: var(--text-muted) !important;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -4530,7 +4523,6 @@ th.checkbox-col input {
   line-height: calc(var(--control-h) - 2px) !important;
   -webkit-appearance: none !important;
   appearance: none !important;
-  vertical-align: middle;
 }
 
 .soft-main .list-toolbar input[type='search']::-webkit-search-decoration,
@@ -4543,11 +4535,23 @@ th.checkbox-col input {
 
 .soft-main .list-toolbar .toolbar-group select,
 .soft-main .list-toolbar select {
-  padding-right: 32px !important;
+  padding-right: 30px !important;
   background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='8' viewBox='0 0 12 8'%3E%3Cpath fill='%236b7280' d='M1.4 1.2 6 5.8l4.6-4.6 1.2 1.2L6 8.2.2 2.4z'/%3E%3C/svg%3E") !important;
   background-repeat: no-repeat !important;
-  background-position: right 12px center !important;
+  background-position: right 10px center !important;
   background-size: 10px 7px !important;
+}
+
+.soft-main .list-toolbar > .toolbar-actions {
+  display: inline-flex !important;
+  flex: 0 0 auto !important;
+  flex-wrap: nowrap !important;
+  align-items: center !important;
+  justify-content: flex-start !important;
+  gap: 8px !important;
+  margin: 0 !important;
+  padding: 0 !important;
+  align-self: flex-end !important;
 }
 
 .soft-main .list-toolbar > .toolbar-actions .btn,
@@ -4556,14 +4560,15 @@ th.checkbox-col input {
   box-sizing: border-box !important;
   height: var(--control-h) !important;
   min-height: var(--control-h) !important;
-  padding: 0 16px !important;
+  max-height: var(--control-h) !important;
+  padding: 0 14px !important;
   border-radius: var(--control-radius) !important;
   font-size: 0.8125rem !important;
   line-height: 1 !important;
   display: inline-flex !important;
   align-items: center !important;
   justify-content: center !important;
-  white-space: nowrap;
+  white-space: nowrap !important;
 }
 
 @media (max-width: 960px) {
@@ -4576,10 +4581,10 @@ th.checkbox-col input {
     gap: 8px !important;
   }
 
-  .soft-main .list-toolbar .toolbar-row {
-    flex: 0 0 auto !important;
-    width: 100% !important;
+  .soft-main .list-toolbar > .toolbar-row {
+    display: flex !important;
     flex-direction: column !important;
+    width: 100% !important;
     gap: 8px !important;
   }
 
@@ -4594,13 +4599,12 @@ th.checkbox-col input {
 
   .soft-main .list-toolbar > .toolbar-actions {
     width: 100% !important;
-    margin: 4px 0 0 !important;
+    margin-top: 2px !important;
     justify-content: stretch !important;
   }
 
   .soft-main .list-toolbar > .toolbar-actions .btn,
   .soft-main .list-toolbar > .toolbar-actions .toolbar-cta {
     flex: 1 1 auto;
-    width: auto;
   }
 }
