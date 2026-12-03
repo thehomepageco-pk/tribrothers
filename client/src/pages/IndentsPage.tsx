@@ -667,22 +667,22 @@ export default function IndentsPage() {
               <option value="supplier-asc">Supplier A–Z</option>
             </select>
           </div>
-          {canEdit ? (
-            <div className="toolbar-actions">
-              <button
-                type="button"
-                className="btn toolbar-cta"
-                id="toggleFormBtn"
-                onClick={() => {
-                  if (modalOpen && !editing) closeModal()
-                  else openNew()
-                }}
-              >
-                {modalOpen && !editing ? 'Close form' : 'New indent'}
-              </button>
-            </div>
-          ) : null}
         </div>
+        {canEdit ? (
+          <div className="toolbar-actions">
+            <button
+              type="button"
+              className="btn toolbar-cta"
+              id="toggleFormBtn"
+              onClick={() => {
+                if (modalOpen && !editing) closeModal()
+                else openNew()
+              }}
+            >
+              {modalOpen && !editing ? 'Close form' : 'New indent'}
+            </button>
+          </div>
+        ) : null}
       </div>
 
       <div className={`form-container${modalOpen ? ' show' : ' is-collapsed'}`} id="indentFormWrap">

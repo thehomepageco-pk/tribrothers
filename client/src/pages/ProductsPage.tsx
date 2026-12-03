@@ -522,23 +522,23 @@ export default function ProductsPage() {
               <option value="updatedAt">Recently updated</option>
             </select>
           </div>
-          {canEdit ? (
-            <div className="toolbar-actions">
-              <EntityImportPanel type="products" onDone={() => void load()} />
-              <button
-                type="button"
-                className="btn toolbar-cta"
-                id="toggleFormBtn"
-                onClick={() => {
-                  if (formOpen && !editing) setFormOpen(false)
-                  else openCreate()
-                }}
-              >
-                {formOpen && !editing ? 'Close form' : 'Add product'}
-              </button>
-            </div>
-          ) : null}
         </div>
+        {canEdit ? (
+          <div className="toolbar-actions">
+            <EntityImportPanel type="products" onDone={() => void load()} />
+            <button
+              type="button"
+              className="btn toolbar-cta"
+              id="toggleFormBtn"
+              onClick={() => {
+                if (formOpen && !editing) setFormOpen(false)
+                else openCreate()
+              }}
+            >
+              {formOpen && !editing ? 'Close form' : 'Add product'}
+            </button>
+          </div>
+        ) : null}
       </div>
 
       <div className="bulk-actions" id="bulkActionsToolbar">

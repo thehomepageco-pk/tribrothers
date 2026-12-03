@@ -676,22 +676,22 @@ export default function SalesContractsPage() {
               <option value="originCountry-asc">Origin A–Z</option>
             </select>
           </div>
-          {canEdit ? (
-            <div className="toolbar-actions">
-              <button
-                type="button"
-                className="btn toolbar-cta"
-                id="toggleFormBtn"
-                onClick={() => {
-                  if (modalOpen && !editing) closeModal()
-                  else openNew()
-                }}
-              >
-                {modalOpen && !editing ? 'Close form' : 'New contract'}
-              </button>
-            </div>
-          ) : null}
         </div>
+        {canEdit ? (
+          <div className="toolbar-actions">
+            <button
+              type="button"
+              className="btn toolbar-cta"
+              id="toggleFormBtn"
+              onClick={() => {
+                if (modalOpen && !editing) closeModal()
+                else openNew()
+              }}
+            >
+              {modalOpen && !editing ? 'Close form' : 'New contract'}
+            </button>
+          </div>
+        ) : null}
       </div>
 
       <div

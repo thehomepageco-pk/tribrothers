@@ -520,14 +520,14 @@ export default function ShipmentsPage() {
               </button>
             </div>
           ) : null}
-          {canEdit ? (
-            <div className="toolbar-actions">
-              <button type="button" className="btn toolbar-cta" onClick={() => openNew()}>
-                New shipment
-              </button>
-            </div>
-          ) : null}
         </div>
+        {canEdit ? (
+          <div className="toolbar-actions">
+            <button type="button" className="btn toolbar-cta" onClick={() => openNew()}>
+              New shipment
+            </button>
+          </div>
+        ) : null}
       </div>
 
       {loading ? (

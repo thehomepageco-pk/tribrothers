@@ -484,23 +484,23 @@ export default function SuppliersPage() {
               <option value="createdAt">Newest first</option>
             </select>
           </div>
-          {canEdit ? (
-            <div className="toolbar-actions">
-              <EntityImportPanel type="suppliers" onDone={() => void load()} />
-              <button
-                type="button"
-                className="btn toolbar-cta"
-                id="toggleFormBtn"
-                onClick={() => {
-                  if (formOpen && !editing) setFormOpen(false)
-                  else openCreate()
-                }}
-              >
-                {formOpen && !editing ? 'Close form' : 'Add supplier'}
-              </button>
-            </div>
-          ) : null}
         </div>
+        {canEdit ? (
+          <div className="toolbar-actions">
+            <EntityImportPanel type="suppliers" onDone={() => void load()} />
+            <button
+              type="button"
+              className="btn toolbar-cta"
+              id="toggleFormBtn"
+              onClick={() => {
+                if (formOpen && !editing) setFormOpen(false)
+                else openCreate()
+              }}
+            >
+              {formOpen && !editing ? 'Close form' : 'Add supplier'}
+            </button>
+          </div>
+        ) : null}
       </div>
 
       <div className="bulk-actions">
