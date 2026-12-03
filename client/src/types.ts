@@ -91,6 +91,7 @@ export type Supplier = {
   city?: string
   province?: string
   web?: string
+  notes?: string
   tel?: string
   mobile?: string
   wechat?: string

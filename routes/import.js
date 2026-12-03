@@ -67,6 +67,7 @@ const TEMPLATES = {
       'Required: name',
       'category = primary category (optional if categories is set)',
       'categories = semicolon-separated list (optional)',
+      'productNote = optional product notes',
       'importDuty / incomeTax / salesTax = numbers (optional)',
     ],
   },
@@ -116,6 +117,7 @@ const TEMPLATES = {
     ],
     help: [
       'Required: companyName',
+      'notes = optional client notes',
       'One company = one record. Repeat the same companyName on extra rows to add more contact people',
       'View the company to see every contact person listed together',
     ],
@@ -130,6 +132,7 @@ const TEMPLATES = {
       'address',
       'postCode',
       'web',
+      'notes',
       'contactName',
       'contactEmail',
       'contactMobile',
@@ -146,6 +149,7 @@ const TEMPLATES = {
       '88 Bund Ave',
       '200000',
       'https://shchem.example',
+      'Preferred exporter',
       'Li Wei',
       'li@shchem.example',
       '',
@@ -156,6 +160,7 @@ const TEMPLATES = {
     ],
     help: [
       'Required: companyName',
+      'notes = optional supplier notes',
       'One company = one supplier row. Repeat the same companyName on extra rows to add more contact people',
       'View the supplier to see every contact person listed together',
     ],
@@ -431,6 +436,7 @@ async function importSuppliers(rows) {
           address: fillIfEmpty(existing.address, firstPick(g.rows, 'address')),
           postCode: fillIfEmpty(existing.postCode, firstPick(g.rows, 'postCode', 'postal code', 'zip')),
           web: fillIfEmpty(existing.web, firstPick(g.rows, 'web', 'website')),
+          notes: fillIfEmpty(existing.notes, firstPick(g.rows, 'notes', 'note')),
         };
         await Supplier.findByIdAndUpdate(existing._id, { $set: patch }, { new: true });
         updated.push({
@@ -451,6 +457,7 @@ async function importSuppliers(rows) {
         address: firstPick(g.rows, 'address'),
         postCode: firstPick(g.rows, 'postCode', 'postal code', 'zip'),
         web: firstPick(g.rows, 'web', 'website'),
+        notes: firstPick(g.rows, 'notes', 'note'),
         contactPersons: uniqueContacts,
         showAsNew: true,
       });

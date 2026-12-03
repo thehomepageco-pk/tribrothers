@@ -1,12 +1,14 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
 import { useNavigate, useSearchParams } from 'react-router-dom'
 import { useUrlSearch } from '@/hooks/useUrlSearch'
+import { useSort } from '@/hooks/useSort'
 import { ApiError, api, apiForm } from '@/api/client'
 import { RowActionsMenu } from '@/components/RowActionsMenu'
 import { useAuth } from '@/context/AuthContext'
 import { useToast } from '@/context/ToastContext'
 import { Modal } from '@/components/ui/Modal'
 import { Field } from '@/components/ui/Field'
+import { compareValues } from '@/lib/entity'
 import { formatDate, hasDisplayName, idOf, nameOf, toDateInput } from '@/lib/utils'
 import {
   QUANTITY_UNITS,
@@ -133,6 +135,8 @@ export default function ShipmentsPage() {
   const [loading, setLoading] = useState(true)
   const { search, setSearch, highlightId } = useUrlSearch()
   const [statusFilter, setStatusFilter] = useState('')
+  const [typeFilter, setTypeFilter] = useState('')
+  const sort = useSort<'shipmentDate' | 'shipmentNumber' | 'status' | 'eta'>('shipmentDate', 'desc')
 
   const [modalOpen, setModalOpen] = useState(false)
   const [editing, setEditing] = useState<Shipment | null>(null)
@@ -400,8 +404,9 @@ export default function ShipmentsPage() {
 
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase()
-    return shipments.filter((s) => {
-      if (statusFilter && s.status !== statusFilter) return false
+    const list = shipments.filter((s) => {
+      if (statusFilter && (s.status || 'Draft') !== statusFilter) return false
+      if (typeFilter && (s.shipmentType || '') !== typeFilter) return false
       if (!q) return true
       const hay = [
         s.shipmentNumber,
@@ -410,13 +415,29 @@ export default function ShipmentsPage() {
         s.vesselName,
         s.blNumber,
         s.status,
+        s.shipmentType,
       ]
         .filter(Boolean)
         .join(' ')
         .toLowerCase()
       return hay.includes(q)
     })
-  }, [shipments, search, statusFilter])
+    const accessor = (s: Shipment): unknown => {
+      switch (sort.key) {
+        case 'shipmentNumber':
+          return s.shipmentNumber
+        case 'status':
+          return s.status || 'Draft'
+        case 'eta':
+          return s.eta ? new Date(s.eta).getTime() : 0
+        case 'shipmentDate':
+        default:
+          return s.shipmentDate ? new Date(s.shipmentDate).getTime() : 0
+      }
+    }
+    const mult = sort.dir === 'asc' ? 1 : -1
+    return [...list].sort((a, b) => mult * compareValues(accessor(a), accessor(b)))
+  }, [shipments, search, statusFilter, typeFilter, sort.key, sort.dir])
 
   const editingDocs = editing ? editing.shippingDocsFile || editing.packingListFile : null
 
@@ -458,11 +479,44 @@ export default function ShipmentsPage() {
               onChange={(e) => setSearch(e.target.value)}
             />
           </div>
+          <div className="toolbar-group toolbar-compact">
+            <label htmlFor="shipFilterType">Type</label>
+            <select id="shipFilterType" value={typeFilter} onChange={(e) => setTypeFilter(e.target.value)}>
+              <option value="">All types</option>
+              {SHIPMENT_TYPES.map((t) => (
+                <option key={t} value={t}>
+                  {t}
+                </option>
+              ))}
+            </select>
+          </div>
+          <div className="toolbar-group toolbar-compact">
+            <label htmlFor="shipSort">Sort by</label>
+            <select
+              id="shipSort"
+              value={`${sort.key}-${sort.dir}`}
+              onChange={(e) => {
+                const [key, dir] = e.target.value.split('-') as [
+                  'shipmentDate' | 'shipmentNumber' | 'status' | 'eta',
+                  'asc' | 'desc',
+                ]
+                sort.setKey(key)
+                sort.setDir(dir)
+              }}
+            >
+              <option value="shipmentDate-desc">Date newest</option>
+              <option value="shipmentDate-asc">Date oldest</option>
+              <option value="eta-asc">ETA soonest</option>
+              <option value="eta-desc">ETA latest</option>
+              <option value="shipmentNumber-asc">Shipment # A–Z</option>
+              <option value="status-asc">Status</option>
+            </select>
+          </div>
           {statusFilter ? (
             <div className="toolbar-group toolbar-compact">
               <label>&nbsp;</label>
-              <button type="button" className="action-btn" onClick={() => setStatusFilter('')}>
-                Clear status filter
+              <button type="button" className="btn btn-secondary btn-sm" onClick={() => setStatusFilter('')}>
+                Clear status
               </button>
             </div>
           ) : null}

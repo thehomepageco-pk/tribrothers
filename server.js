@@ -1496,6 +1496,7 @@ app.post('/api/suppliers', canEdit, upload.single('productSpecsFile'), async (re
       province,
       country,
       web,
+      notes,
       skipDuplicateCheck
     } = req.body;
 
@@ -1534,6 +1535,7 @@ app.post('/api/suppliers', canEdit, upload.single('productSpecsFile'), async (re
       province,
       country,
       web,
+      notes: notes != null ? String(notes).trim() : '',
       productSpecsFile: visitingCardFilename,
       showAsNew: true,
     });
@@ -1598,7 +1600,7 @@ app.delete('/api/suppliers/:id', canDelete, async (req, res) => {
 app.put('/api/suppliers/:id', canEdit, upload.single('productSpecsFile'), async (req, res) => {
   try {
     const updateData = {};
-    ["companyName","address","postCode","city","province","country","web"]
+    ["companyName","address","postCode","city","province","country","web","notes"]
       .forEach(f => { if (req.body[f] !== undefined) updateData[f] = req.body[f]; });
     if (req.body.contactPersons) {
       updateData.contactPersons = normalizeContactPersons(req.body.contactPersons);

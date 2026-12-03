@@ -1,11 +1,13 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
 import { useNavigate, useSearchParams } from 'react-router-dom'
 import { useUrlSearch } from '@/hooks/useUrlSearch'
+import { useSort } from '@/hooks/useSort'
 import { api, apiForm } from '@/api/client'
 import { CountryPicker } from '@/components/CountryPicker'
 import { RowActionsMenu } from '@/components/RowActionsMenu'
 import { useAuth } from '@/context/AuthContext'
 import { useToast } from '@/context/ToastContext'
+import { compareValues } from '@/lib/entity'
 import { formatDate, formatMoney, idOf, nameOf, toDateInput, withDisplayName } from '@/lib/utils'
 import {
   QUANTITY_UNITS,
@@ -19,6 +21,8 @@ import {
   uploadUrl,
   type CurrencyOption,
 } from '@/lib/sales'
+
+type ContractSortKey = 'contractDate' | 'contractNumber' | 'supplier' | 'originCountry'
 
 const CONTRACT_TERMS = ['CNF', 'FOB', 'Custom'] as const
 const PAYMENT_TERMS = ['LC at sight', 'DP', 'CAD', 'DP at sight', 'TT', 'Custom'] as const
@@ -188,6 +192,11 @@ export default function SalesContractsPage() {
   const [currencies, setCurrencies] = useState<CurrencyOption[]>([{ code: 'USD', name: 'US Dollar' }])
   const [loading, setLoading] = useState(true)
   const { search, setSearch, highlightId } = useUrlSearch()
+  const sort = useSort<ContractSortKey>('contractDate', 'desc')
+  const [supplierFilter, setSupplierFilter] = useState('')
+  const [originFilter, setOriginFilter] = useState('')
+  const [shipmentTypeFilter, setShipmentTypeFilter] = useState('')
+  const [termsFilter, setTermsFilter] = useState('')
 
   const [modalOpen, setModalOpen] = useState(false)
   const [editing, setEditing] = useState<Contract | null>(null)
@@ -516,15 +525,40 @@ export default function SalesContractsPage() {
     return suppliers.find((s) => s._id === idOf(c.supplier))?.companyName || '—'
   }
 
+  const supplierOptions = useMemo(() => {
+    const map = new Map<string, string>()
+    for (const c of contracts) {
+      const id = idOf(c.supplier)
+      const label = nameOf(c.supplier, ['companyName'])
+      if (id && label && label !== '—') map.set(id, label)
+    }
+    return [...map.entries()].sort((a, b) => a[1].localeCompare(b[1]))
+  }, [contracts])
+
+  const originOptions = useMemo(
+    () =>
+      [...new Set(contracts.map((c) => (c.originCountry || '').trim()).filter(Boolean))].sort((a, b) =>
+        a.localeCompare(b),
+      ),
+    [contracts],
+  )
+
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase()
-    if (!q) return contracts
-    return contracts.filter((c) => {
+    const list = contracts.filter((c) => {
+      if (supplierFilter && idOf(c.supplier) !== supplierFilter) return false
+      if (originFilter && (c.originCountry || '').trim() !== originFilter) return false
+      if (shipmentTypeFilter && (c.shipmentType || '') !== shipmentTypeFilter) return false
+      if (termsFilter && (c.contractTerms || '') !== termsFilter) return false
+      if (!q) return true
       const hay = [
         c.contractNumber,
         nameOf(c.supplier, ['companyName']),
         c.originCountry,
         c.brandName,
+        c.shipmentType,
+        c.contractTerms,
+        c.paymentTerms,
         ...contractLines(c).map((l) => productName(l)),
       ]
         .filter(Boolean)
@@ -532,8 +566,23 @@ export default function SalesContractsPage() {
         .toLowerCase()
       return hay.includes(q)
     })
+    const accessor = (c: Contract): unknown => {
+      switch (sort.key) {
+        case 'contractNumber':
+          return c.contractNumber
+        case 'supplier':
+          return nameOf(c.supplier, ['companyName'])
+        case 'originCountry':
+          return c.originCountry
+        case 'contractDate':
+        default:
+          return c.contractDate ? new Date(c.contractDate).getTime() : 0
+      }
+    }
+    const mult = sort.dir === 'asc' ? 1 : -1
+    return [...list].sort((a, b) => mult * compareValues(accessor(a), accessor(b)))
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [contracts, search, products])
+  }, [contracts, search, products, supplierFilter, originFilter, shipmentTypeFilter, termsFilter, sort.key, sort.dir])
 
   const currencyOptions = currencies.some((c) => c.code === form.priceCurrency)
     ? currencies
@@ -559,6 +608,73 @@ export default function SalesContractsPage() {
               value={search}
               onChange={(e) => setSearch(e.target.value)}
             />
+          </div>
+          <div className="toolbar-group toolbar-compact">
+            <label htmlFor="scFilterSupplier">Supplier</label>
+            <select id="scFilterSupplier" value={supplierFilter} onChange={(e) => setSupplierFilter(e.target.value)}>
+              <option value="">All suppliers</option>
+              {supplierOptions.map(([id, label]) => (
+                <option key={id} value={id}>
+                  {label}
+                </option>
+              ))}
+            </select>
+          </div>
+          <div className="toolbar-group toolbar-compact">
+            <label htmlFor="scFilterOrigin">Origin</label>
+            <select id="scFilterOrigin" value={originFilter} onChange={(e) => setOriginFilter(e.target.value)}>
+              <option value="">All origins</option>
+              {originOptions.map((o) => (
+                <option key={o} value={o}>
+                  {o}
+                </option>
+              ))}
+            </select>
+          </div>
+          <div className="toolbar-group toolbar-compact">
+            <label htmlFor="scFilterType">Shipment type</label>
+            <select
+              id="scFilterType"
+              value={shipmentTypeFilter}
+              onChange={(e) => setShipmentTypeFilter(e.target.value)}
+            >
+              <option value="">All types</option>
+              {SHIPMENT_TYPES.map((t) => (
+                <option key={t} value={t}>
+                  {t}
+                </option>
+              ))}
+            </select>
+          </div>
+          <div className="toolbar-group toolbar-compact">
+            <label htmlFor="scFilterTerms">Contract terms</label>
+            <select id="scFilterTerms" value={termsFilter} onChange={(e) => setTermsFilter(e.target.value)}>
+              <option value="">All terms</option>
+              {CONTRACT_TERMS.map((t) => (
+                <option key={t} value={t}>
+                  {t}
+                </option>
+              ))}
+            </select>
+          </div>
+          <div className="toolbar-group toolbar-compact">
+            <label htmlFor="scSort">Sort by</label>
+            <select
+              id="scSort"
+              value={`${sort.key}-${sort.dir}`}
+              onChange={(e) => {
+                const [key, dir] = e.target.value.split('-') as [ContractSortKey, 'asc' | 'desc']
+                sort.setKey(key)
+                sort.setDir(dir)
+              }}
+            >
+              <option value="contractDate-desc">Date newest</option>
+              <option value="contractDate-asc">Date oldest</option>
+              <option value="contractNumber-asc">Contract # A–Z</option>
+              <option value="contractNumber-desc">Contract # Z–A</option>
+              <option value="supplier-asc">Supplier A–Z</option>
+              <option value="originCountry-asc">Origin A–Z</option>
+            </select>
           </div>
           {canEdit ? (
             <div className="toolbar-actions">

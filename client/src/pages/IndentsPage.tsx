@@ -1,10 +1,12 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
 import { useNavigate, useSearchParams } from 'react-router-dom'
 import { useUrlSearch } from '@/hooks/useUrlSearch'
+import { useSort } from '@/hooks/useSort'
 import { api } from '@/api/client'
 import { RowActionsMenu } from '@/components/RowActionsMenu'
 import { useAuth } from '@/context/AuthContext'
 import { useToast } from '@/context/ToastContext'
+import { compareValues } from '@/lib/entity'
 import {
   formatDate,
   formatMoney,
@@ -170,6 +172,9 @@ export default function IndentsPage() {
   const [shipmentByIndent, setShipmentByIndent] = useState<Record<string, string>>({})
   const [loading, setLoading] = useState(true)
   const { search, setSearch, highlightId } = useUrlSearch()
+  const sort = useSort<'indentDate' | 'indentNumber' | 'contract' | 'supplier'>('indentDate', 'desc')
+  const [contractFilter, setContractFilter] = useState('')
+  const [supplierFilter, setSupplierFilter] = useState('')
 
   const [modalOpen, setModalOpen] = useState(false)
   const [editing, setEditing] = useState<Indent | null>(null)
@@ -540,14 +545,38 @@ export default function IndentsPage() {
     ? `Commission from supplier: ${sc.supplierCommissionPerMt} / MT`
     : ''
 
+  const contractOptions = useMemo(() => {
+    const map = new Map<string, string>()
+    for (const i of indents) {
+      const id = idOf(i.salesContract)
+      const label = nameOf(i.salesContract, ['contractNumber'])
+      if (id && label && label !== '—') map.set(id, label)
+    }
+    return [...map.entries()].sort((a, b) => a[1].localeCompare(b[1]))
+  }, [indents])
+
+  const supplierOptions = useMemo(() => {
+    const map = new Map<string, string>()
+    for (const i of indents) {
+      const supplier = (i.salesContract as { supplier?: unknown } | undefined)?.supplier
+      const id = idOf(supplier)
+      const label = nameOf(supplier, ['companyName'])
+      if (id && label && label !== '—') map.set(id, label)
+    }
+    return [...map.entries()].sort((a, b) => a[1].localeCompare(b[1]))
+  }, [indents])
+
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase()
-    if (!q) return indents
-    return indents.filter((i) => {
+    const list = indents.filter((i) => {
+      if (contractFilter && idOf(i.salesContract) !== contractFilter) return false
+      const supplier = (i.salesContract as { supplier?: unknown } | undefined)?.supplier
+      if (supplierFilter && idOf(supplier) !== supplierFilter) return false
+      if (!q) return true
       const hay = [
         i.indentNumber,
         nameOf(i.salesContract, ['contractNumber']),
-        nameOf((i.salesContract as { supplier?: unknown } | undefined)?.supplier, ['companyName']),
+        nameOf(supplier, ['companyName']),
         ...(i.lines || []).flatMap((l) => [nameOf(l.client, ['companyName']), nameOf(l.product, ['name'])]),
       ]
         .filter(Boolean)
@@ -555,7 +584,22 @@ export default function IndentsPage() {
         .toLowerCase()
       return hay.includes(q)
     })
-  }, [indents, search])
+    const accessor = (i: Indent): unknown => {
+      switch (sort.key) {
+        case 'indentNumber':
+          return i.indentNumber
+        case 'contract':
+          return nameOf(i.salesContract, ['contractNumber'])
+        case 'supplier':
+          return nameOf((i.salesContract as { supplier?: unknown } | undefined)?.supplier, ['companyName'])
+        case 'indentDate':
+        default:
+          return i.indentDate ? new Date(i.indentDate).getTime() : 0
+      }
+    }
+    const mult = sort.dir === 'asc' ? 1 : -1
+    return [...list].sort((a, b) => mult * compareValues(accessor(a), accessor(b)))
+  }, [indents, search, contractFilter, supplierFilter, sort.key, sort.dir])
 
   return (
     <>
@@ -578,6 +622,50 @@ export default function IndentsPage() {
               value={search}
               onChange={(e) => setSearch(e.target.value)}
             />
+          </div>
+          <div className="toolbar-group toolbar-compact">
+            <label htmlFor="indFilterContract">Contract</label>
+            <select id="indFilterContract" value={contractFilter} onChange={(e) => setContractFilter(e.target.value)}>
+              <option value="">All contracts</option>
+              {contractOptions.map(([id, label]) => (
+                <option key={id} value={id}>
+                  {label}
+                </option>
+              ))}
+            </select>
+          </div>
+          <div className="toolbar-group toolbar-compact">
+            <label htmlFor="indFilterSupplier">Supplier</label>
+            <select id="indFilterSupplier" value={supplierFilter} onChange={(e) => setSupplierFilter(e.target.value)}>
+              <option value="">All suppliers</option>
+              {supplierOptions.map(([id, label]) => (
+                <option key={id} value={id}>
+                  {label}
+                </option>
+              ))}
+            </select>
+          </div>
+          <div className="toolbar-group toolbar-compact">
+            <label htmlFor="indSort">Sort by</label>
+            <select
+              id="indSort"
+              value={`${sort.key}-${sort.dir}`}
+              onChange={(e) => {
+                const [key, dir] = e.target.value.split('-') as [
+                  'indentDate' | 'indentNumber' | 'contract' | 'supplier',
+                  'asc' | 'desc',
+                ]
+                sort.setKey(key)
+                sort.setDir(dir)
+              }}
+            >
+              <option value="indentDate-desc">Date newest</option>
+              <option value="indentDate-asc">Date oldest</option>
+              <option value="indentNumber-asc">Indent # A–Z</option>
+              <option value="indentNumber-desc">Indent # Z–A</option>
+              <option value="contract-asc">Contract A–Z</option>
+              <option value="supplier-asc">Supplier A–Z</option>
+            </select>
           </div>
           {canEdit ? (
             <div className="toolbar-actions">

@@ -32,7 +32,7 @@ import {
 import { formatDate, idOf, nameOf } from '@/lib/utils'
 import type { Client, ContactPerson, Product } from '@/types'
 
-type SortKey = 'companyName' | 'country' | 'city' | 'contacts' | 'createdAt'
+type SortKey = 'companyName' | 'country' | 'city' | 'province' | 'contacts' | 'createdAt'
 
 type ProductLink = {
   _id: string
@@ -116,6 +116,8 @@ export default function ClientsPage() {
   const [loading, setLoading] = useState(true)
   const { search, setSearch, highlightId } = useUrlSearch()
   const [countryFilter, setCountryFilter] = useState('')
+  const [cityFilter, setCityFilter] = useState('')
+  const [newOnly, setNewOnly] = useState(false)
   const sort = useSort<SortKey>('companyName')
 
   const [formOpen, setFormOpen] = useState(false)
@@ -152,9 +154,22 @@ export default function ClientsPage() {
     [clients],
   )
 
+  const cities = useMemo(() => {
+    const source = countryFilter
+      ? clients.filter((c) => (c.country || '').trim() === countryFilter)
+      : clients
+    return [...new Set(source.map((c) => (c.city || '').trim()).filter(Boolean))].sort((a, b) =>
+      a.localeCompare(b),
+    )
+  }, [clients, countryFilter])
+
+  const newCount = useMemo(() => clients.filter((c) => c.showAsNew).length, [clients])
+
   const filtered = useMemo(() => {
     const list = clients.filter((c) => {
+      if (newOnly && !c.showAsNew) return false
       if (countryFilter && (c.country || '').trim() !== countryFilter) return false
+      if (cityFilter && (c.city || '').trim() !== cityFilter) return false
       return includesText(
         [
           c.companyName,
@@ -167,6 +182,7 @@ export default function ClientsPage() {
           c.mobile,
           c.ntnNumber,
           c.web,
+          c.notes,
           contactSearchBlob(c.contactPersons),
         ],
         search,
@@ -178,6 +194,8 @@ export default function ClientsPage() {
           return c.country
         case 'city':
           return c.city
+        case 'province':
+          return c.province
         case 'contacts':
           return contactsSummary(c.contactPersons)
         case 'createdAt':
@@ -188,7 +206,7 @@ export default function ClientsPage() {
     }
     const mult = sort.dir === 'asc' ? 1 : -1
     return [...list].sort((a, b) => mult * compareValues(accessor(a), accessor(b)))
-  }, [clients, search, countryFilter, sort.key, sort.dir])
+  }, [clients, search, countryFilter, cityFilter, newOnly, sort.key, sort.dir])
 
   const selection = useSelection(filtered)
 
@@ -399,10 +417,50 @@ export default function ClientsPage() {
             <input
               type="search"
               id="clientSearchInput"
-              placeholder="Company, city, country…"
+              placeholder="Company, city, country, notes…"
               value={search}
               onChange={(e) => setSearch(e.target.value)}
             />
+          </div>
+          <div className="toolbar-group toolbar-compact">
+            <label htmlFor="filterClientCountry">Country</label>
+            <select
+              id="filterClientCountry"
+              value={countryFilter}
+              onChange={(e) => {
+                setCountryFilter(e.target.value)
+                setCityFilter('')
+              }}
+            >
+              <option value="">All countries</option>
+              {countries.map((c) => (
+                <option key={c} value={c}>
+                  {c}
+                </option>
+              ))}
+            </select>
+          </div>
+          <div className="toolbar-group toolbar-compact">
+            <label htmlFor="filterClientCity">City</label>
+            <select id="filterClientCity" value={cityFilter} onChange={(e) => setCityFilter(e.target.value)}>
+              <option value="">All cities</option>
+              {cities.map((c) => (
+                <option key={c} value={c}>
+                  {c}
+                </option>
+              ))}
+            </select>
+          </div>
+          <div className="toolbar-group toolbar-compact">
+            <label htmlFor="filterClientNew">Show</label>
+            <select
+              id="filterClientNew"
+              value={newOnly ? 'new' : 'all'}
+              onChange={(e) => setNewOnly(e.target.value === 'new')}
+            >
+              <option value="all">All clients</option>
+              <option value="new">New only{newCount ? ` (${newCount})` : ''}</option>
+            </select>
           </div>
           <div className="toolbar-group toolbar-compact">
             <label htmlFor="sortClients">Sort by</label>
@@ -415,7 +473,13 @@ export default function ClientsPage() {
                     ? 'city'
                     : sort.key === 'country'
                       ? 'country'
-                      : 'company-asc'
+                      : sort.key === 'province'
+                        ? 'province'
+                        : sort.key === 'contacts'
+                          ? 'contacts'
+                          : sort.key === 'createdAt'
+                            ? 'createdAt'
+                            : 'company-asc'
               }
               onChange={(e) => {
                 const v = e.target.value
@@ -431,13 +495,25 @@ export default function ClientsPage() {
                 } else if (v === 'country') {
                   sort.setKey('country')
                   sort.setDir('asc')
+                } else if (v === 'province') {
+                  sort.setKey('province')
+                  sort.setDir('asc')
+                } else if (v === 'contacts') {
+                  sort.setKey('contacts')
+                  sort.setDir('asc')
+                } else if (v === 'createdAt') {
+                  sort.setKey('createdAt')
+                  sort.setDir('desc')
                 }
               }}
             >
               <option value="company-asc">Company A–Z</option>
               <option value="company-desc">Company Z–A</option>
-              <option value="city">City</option>
               <option value="country">Country</option>
+              <option value="city">City</option>
+              <option value="province">Province</option>
+              <option value="contacts">Contacts</option>
+              <option value="createdAt">Newest first</option>
             </select>
           </div>
           {canEdit ? (

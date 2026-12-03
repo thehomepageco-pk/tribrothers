@@ -32,7 +32,7 @@ import {
 import { formatDate, formatMoney, idOf, nameOf } from '@/lib/utils'
 import type { ContactPerson, Product, Supplier } from '@/types'
 
-type SortKey = 'companyName' | 'country' | 'city' | 'contacts' | 'createdAt'
+type SortKey = 'companyName' | 'country' | 'city' | 'province' | 'contacts' | 'createdAt'
 
 type ProductLink = {
   _id: string
@@ -56,6 +56,7 @@ type FormState = {
   city: string
   province: string
   web: string
+  notes: string
   contacts: ContactPerson[]
 }
 
@@ -67,6 +68,7 @@ const EMPTY_FORM: FormState = {
   city: '',
   province: '',
   web: '',
+  notes: '',
   contacts: [emptyContact()],
 }
 
@@ -79,6 +81,7 @@ function formFromSupplier(s: Supplier): FormState {
     city: s.city || '',
     province: s.province || '',
     web: s.web || '',
+    notes: s.notes || '',
     contacts: s.contactPersons && s.contactPersons.length ? s.contactPersons.map((c) => ({ ...emptyContact(), ...c })) : [emptyContact()],
   }
 }
@@ -92,6 +95,8 @@ export default function SuppliersPage() {
   const [loading, setLoading] = useState(true)
   const { search, setSearch, highlightId } = useUrlSearch()
   const [countryFilter, setCountryFilter] = useState('')
+  const [cityFilter, setCityFilter] = useState('')
+  const [newOnly, setNewOnly] = useState(false)
   const sort = useSort<SortKey>('companyName')
 
   const [formOpen, setFormOpen] = useState(false)
@@ -128,11 +133,33 @@ export default function SuppliersPage() {
     [suppliers],
   )
 
+  const cities = useMemo(() => {
+    const source = countryFilter
+      ? suppliers.filter((s) => (s.country || '').trim() === countryFilter)
+      : suppliers
+    return [...new Set(source.map((s) => (s.city || '').trim()).filter(Boolean))].sort((a, b) =>
+      a.localeCompare(b),
+    )
+  }, [suppliers, countryFilter])
+
+  const newCount = useMemo(() => suppliers.filter((s) => s.showAsNew).length, [suppliers])
+
   const filtered = useMemo(() => {
     const list = suppliers.filter((s) => {
+      if (newOnly && !s.showAsNew) return false
       if (countryFilter && (s.country || '').trim() !== countryFilter) return false
+      if (cityFilter && (s.city || '').trim() !== cityFilter) return false
       return includesText(
-        [s.companyName, s.country, s.city, s.province, s.address, s.web, contactSearchBlob(s.contactPersons)],
+        [
+          s.companyName,
+          s.country,
+          s.city,
+          s.province,
+          s.address,
+          s.web,
+          s.notes,
+          contactSearchBlob(s.contactPersons),
+        ],
         search,
       )
     })
@@ -142,6 +169,8 @@ export default function SuppliersPage() {
           return s.country
         case 'city':
           return s.city
+        case 'province':
+          return s.province
         case 'contacts':
           return contactsSummary(s.contactPersons)
         case 'createdAt':
@@ -152,7 +181,7 @@ export default function SuppliersPage() {
     }
     const mult = sort.dir === 'asc' ? 1 : -1
     return [...list].sort((a, b) => mult * compareValues(accessor(a), accessor(b)))
-  }, [suppliers, search, countryFilter, sort.key, sort.dir])
+  }, [suppliers, search, countryFilter, cityFilter, newOnly, sort.key, sort.dir])
 
   const selection = useSelection(filtered)
 
@@ -261,6 +290,7 @@ export default function SuppliersPage() {
     fd.append('city', form.city.trim())
     fd.append('province', form.province.trim())
     fd.append('web', form.web.trim())
+    fd.append('notes', form.notes.trim())
     if (file) fd.append('productSpecsFile', file)
     if (editing && removeFile && !file) fd.append('removeProductSpecsFile', '1')
     if (!editing && skipDuplicateCheck) fd.append('skipDuplicateCheck', 'true')
@@ -351,10 +381,54 @@ export default function SuppliersPage() {
             <input
               type="search"
               id="supplierSearchInput"
-              placeholder="Company, city, country…"
+              placeholder="Company, city, country, notes…"
               value={search}
               onChange={(e) => setSearch(e.target.value)}
             />
+          </div>
+          <div className="toolbar-group toolbar-compact">
+            <label htmlFor="filterSupplierCountry">Country</label>
+            <select
+              id="filterSupplierCountry"
+              value={countryFilter}
+              onChange={(e) => {
+                setCountryFilter(e.target.value)
+                setCityFilter('')
+              }}
+            >
+              <option value="">All countries</option>
+              {countries.map((c) => (
+                <option key={c} value={c}>
+                  {c}
+                </option>
+              ))}
+            </select>
+          </div>
+          <div className="toolbar-group toolbar-compact">
+            <label htmlFor="filterSupplierCity">City</label>
+            <select
+              id="filterSupplierCity"
+              value={cityFilter}
+              onChange={(e) => setCityFilter(e.target.value)}
+            >
+              <option value="">All cities</option>
+              {cities.map((c) => (
+                <option key={c} value={c}>
+                  {c}
+                </option>
+              ))}
+            </select>
+          </div>
+          <div className="toolbar-group toolbar-compact">
+            <label htmlFor="filterSupplierNew">Show</label>
+            <select
+              id="filterSupplierNew"
+              value={newOnly ? 'new' : 'all'}
+              onChange={(e) => setNewOnly(e.target.value === 'new')}
+            >
+              <option value="all">All suppliers</option>
+              <option value="new">New only{newCount ? ` (${newCount})` : ''}</option>
+            </select>
           </div>
           <div className="toolbar-group toolbar-compact">
             <label htmlFor="sortSuppliers">Sort by</label>
@@ -367,7 +441,13 @@ export default function SuppliersPage() {
                     ? 'city'
                     : sort.key === 'country'
                       ? 'country'
-                      : 'company-asc'
+                      : sort.key === 'province'
+                        ? 'province'
+                        : sort.key === 'contacts'
+                          ? 'contacts'
+                          : sort.key === 'createdAt'
+                            ? 'createdAt'
+                            : 'company-asc'
               }
               onChange={(e) => {
                 const v = e.target.value
@@ -383,13 +463,25 @@ export default function SuppliersPage() {
                 } else if (v === 'country') {
                   sort.setKey('country')
                   sort.setDir('asc')
+                } else if (v === 'province') {
+                  sort.setKey('province')
+                  sort.setDir('asc')
+                } else if (v === 'contacts') {
+                  sort.setKey('contacts')
+                  sort.setDir('asc')
+                } else if (v === 'createdAt') {
+                  sort.setKey('createdAt')
+                  sort.setDir('desc')
                 }
               }}
             >
               <option value="company-asc">Company A–Z</option>
               <option value="company-desc">Company Z–A</option>
-              <option value="city">City</option>
               <option value="country">Country</option>
+              <option value="city">City</option>
+              <option value="province">Province</option>
+              <option value="contacts">Contacts</option>
+              <option value="createdAt">Newest first</option>
             </select>
           </div>
           {canEdit ? (
@@ -542,6 +634,17 @@ export default function SuppliersPage() {
                 name="web"
                 value={form.web}
                 onChange={(e) => setForm({ ...form, web: e.target.value })}
+              />
+            </div>
+            <div className="field span-2">
+              <label htmlFor="supplierNotes">Notes</label>
+              <textarea
+                id="supplierNotes"
+                name="notes"
+                rows={2}
+                placeholder="Optional notes about this supplier"
+                value={form.notes}
+                onChange={(e) => setForm({ ...form, notes: e.target.value })}
               />
             </div>
             <div className="field">
@@ -927,6 +1030,9 @@ function SupplierDetail({
         <Info label="Website">{supplier.web || '—'}</Info>
         <div className="span-2">
           <Info label="Address">{supplier.address || '—'}</Info>
+        </div>
+        <div className="span-2">
+          <Info label="Notes">{supplier.notes || '—'}</Info>
         </div>
         <div className="span-2">
           <Info label="Specs / card file">

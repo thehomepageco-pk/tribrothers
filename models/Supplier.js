@@ -33,6 +33,7 @@ const supplierSchema = new mongoose.Schema({
   province: String,
   country: String,
   web: String,
+  notes: { type: String, default: '', trim: true },
   productSpecsFile: String,
   showAsNew: { type: Boolean, default: false },
   bankAccounts: { type: [supplierBankAccountSchema], default: [] },

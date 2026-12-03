@@ -433,7 +433,11 @@ export default function ProductsPage() {
         ? 'category'
         : sort.key === 'hsCode'
           ? 'hsCode'
-          : 'name-asc'
+          : sort.key === 'importDuty'
+            ? 'importDuty'
+            : sort.key === 'updatedAt'
+              ? 'updatedAt'
+              : 'name-asc'
 
   return (
     <>
@@ -472,6 +476,17 @@ export default function ProductsPage() {
             </select>
           </div>
           <div className="toolbar-group toolbar-compact">
+            <label htmlFor="filterProductNew">Show</label>
+            <select
+              id="filterProductNew"
+              value={newOnly ? 'new' : 'all'}
+              onChange={(e) => setNewOnly(e.target.value === 'new')}
+            >
+              <option value="all">All products</option>
+              <option value="new">New only{newCount ? ` (${newCount})` : ''}</option>
+            </select>
+          </div>
+          <div className="toolbar-group toolbar-compact">
             <label htmlFor="sortProducts">Sort by</label>
             <select
               id="sortProducts"
@@ -490,6 +505,12 @@ export default function ProductsPage() {
                 } else if (v === 'hsCode') {
                   sort.setKey('hsCode')
                   sort.setDir('asc')
+                } else if (v === 'importDuty') {
+                  sort.setKey('importDuty')
+                  sort.setDir('desc')
+                } else if (v === 'updatedAt') {
+                  sort.setKey('updatedAt')
+                  sort.setDir('desc')
                 }
               }}
             >
@@ -497,6 +518,8 @@ export default function ProductsPage() {
               <option value="name-desc">Name Z–A</option>
               <option value="category">Category</option>
               <option value="hsCode">HS Code</option>
+              <option value="importDuty">Import duty</option>
+              <option value="updatedAt">Recently updated</option>
             </select>
           </div>
           {canEdit ? (
