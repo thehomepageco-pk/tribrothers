@@ -6,8 +6,7 @@ import { ApiError, api, apiForm } from '@/api/client'
 import { RowActionsMenu } from '@/components/RowActionsMenu'
 import { useAuth } from '@/context/AuthContext'
 import { useToast } from '@/context/ToastContext'
-import { Modal } from '@/components/ui/Modal'
-import { Field } from '@/components/ui/Field'
+import { SearchableSelect } from '@/components/SearchableSelect'
 import { compareValues } from '@/lib/entity'
 import { formatDate, hasDisplayName, idOf, nameOf, toDateInput } from '@/lib/utils'
 import {
@@ -523,11 +522,251 @@ export default function ShipmentsPage() {
         </div>
         {canEdit ? (
           <div className="toolbar-actions">
-            <button type="button" className="btn toolbar-cta" onClick={() => openNew()}>
-              New shipment
+            <button
+              type="button"
+              className="btn toolbar-cta"
+              id="toggleFormBtn"
+              onClick={() => {
+                if (modalOpen && !editing) closeModal()
+                else openNew()
+              }}
+            >
+              {modalOpen && !editing ? 'Close form' : 'New shipment'}
             </button>
           </div>
         ) : null}
+      </div>
+
+      <div className={`form-container${modalOpen ? ' show' : ' is-collapsed'}`} id="shipmentFormWrap">
+        <h2 style={{ marginBottom: 12 }} id="shFormTitle">
+          {editing ? 'Edit shipment' : 'Create shipment'}
+        </h2>
+        <form id="shipmentForm" onSubmit={handleSubmit}>
+          <div className="sh-form-row">
+            <div style={{ gridColumn: '1 / -1' }}>
+              <label htmlFor="sh-indent">Indent *</label>
+              <SearchableSelect
+                id="sh-indent"
+                required
+                disabled={!!editing}
+                placeholder="Select indent…"
+                searchPlaceholder="Search indent, contract, supplier…"
+                value={form.indentId}
+                onChange={onIndentChange}
+                options={indents.map((i) => {
+                  const c = contractOf(i)
+                  const supplier = nameOf(c?.supplier, ['companyName'])
+                  const contractNo = c?.contractNumber || ''
+                  const parts = [i.indentNumber, contractNo].filter(Boolean)
+                  const taken = !editing && !!shipmentForIndent(i._id)
+                  return {
+                    value: i._id,
+                    disabled: taken,
+                    label: `${parts.join(' — ')}${hasDisplayName(supplier) ? ` (${supplier})` : ''}${
+                      taken ? ' — shipment exists' : ''
+                    }`,
+                  }
+                })}
+              />
+            </div>
+          </div>
+
+          <div className="sh-form-row">
+            <div>
+              <label htmlFor="sh-number">Shipment number *</label>
+              <input
+                id="sh-number"
+                value={form.shipmentNumber}
+                onChange={(e) => setField('shipmentNumber', e.target.value)}
+                required
+              />
+            </div>
+            <div>
+              <label htmlFor="sh-status">Status *</label>
+              <select
+                id="sh-status"
+                value={form.status}
+                onChange={(e) => setField('status', e.target.value)}
+                required
+              >
+                {STATUSES.map((st) => (
+                  <option key={st} value={st}>
+                    {st}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <label htmlFor="sh-type">Shipment type</label>
+              <select
+                id="sh-type"
+                value={form.shipmentType}
+                onChange={(e) => setField('shipmentType', e.target.value)}
+              >
+                <option value="">—</option>
+                {SHIPMENT_TYPES.map((t) => (
+                  <option key={t} value={t}>
+                    {t}
+                  </option>
+                ))}
+              </select>
+            </div>
+          </div>
+
+          <div className="sh-form-row">
+            <div>
+              <label htmlFor="sh-vessel">Vessel name</label>
+              <input id="sh-vessel" value={form.vesselName} onChange={(e) => setField('vesselName', e.target.value)} />
+            </div>
+            <div>
+              <label htmlFor="sh-bl">B/L number</label>
+              <input id="sh-bl" value={form.blNumber} onChange={(e) => setField('blNumber', e.target.value)} />
+            </div>
+            <div>
+              <label htmlFor="sh-free">Free days</label>
+              <input
+                id="sh-free"
+                type="number"
+                min="0"
+                step="1"
+                value={form.freeDays}
+                onChange={(e) => setField('freeDays', e.target.value)}
+              />
+            </div>
+          </div>
+
+          <div className="sh-form-row">
+            <div>
+              <label htmlFor="sh-date">Shipment date</label>
+              <input
+                id="sh-date"
+                type="date"
+                value={form.shipmentDate}
+                onChange={(e) => setField('shipmentDate', e.target.value)}
+              />
+            </div>
+            <div>
+              <label htmlFor="sh-eta">ETA</label>
+              <input id="sh-eta" type="date" value={form.eta} onChange={(e) => setField('eta', e.target.value)} />
+            </div>
+            <div>
+              <label htmlFor="sh-qty">Shipped quantity</label>
+              <input
+                id="sh-qty"
+                type="number"
+                min="0"
+                step="any"
+                value={form.shippedQuantity}
+                onChange={(e) => setField('shippedQuantity', e.target.value)}
+              />
+            </div>
+          </div>
+
+          <div className="sh-form-row">
+            <div>
+              <label htmlFor="sh-pol">Port of loading</label>
+              <input
+                id="sh-pol"
+                value={form.portOfLoading}
+                onChange={(e) => setField('portOfLoading', e.target.value)}
+              />
+            </div>
+            <div>
+              <label htmlFor="sh-pod">Port of discharge</label>
+              <input
+                id="sh-pod"
+                value={form.portOfDischarge}
+                onChange={(e) => setField('portOfDischarge', e.target.value)}
+              />
+            </div>
+            <div>
+              <label htmlFor="sh-unit">Quantity unit</label>
+              <select
+                id="sh-unit"
+                value={form.shippedQuantityUnit}
+                onChange={(e) => setField('shippedQuantityUnit', e.target.value)}
+              >
+                {QUANTITY_UNITS.map((u) => (
+                  <option key={u} value={u}>
+                    {u}
+                  </option>
+                ))}
+              </select>
+            </div>
+          </div>
+
+          {selectedIndent && (selectedIndent.lines || []).length > 0 ? (
+            <div className="panel" style={{ marginTop: 8, marginBottom: 16 }}>
+              <div className="panel-title">Indent lines on this shipment</div>
+              {(selectedIndent.lines || []).map((l, i) => {
+                const id = String(l._id || '')
+                return (
+                  <label key={id || i} className="checkbox-row" style={{ margin: '6px 0' }}>
+                    <input
+                      type="checkbox"
+                      disabled={!id}
+                      checked={id ? selectedLines.includes(id) : false}
+                      onChange={() => id && toggleLine(id)}
+                    />
+                    <span>
+                      {nameOf(l.client, ['companyName'])} / {nameOf(l.product, ['name'])} ({fmtQty(l.quantity)}{' '}
+                      {l.quantityUnit || 'MT'})
+                    </span>
+                  </label>
+                )
+              })}
+            </div>
+          ) : null}
+
+          <div className="sh-form-row">
+            <div>
+              <label htmlFor="sh-blfile">Bill of lading file</label>
+              <input id="sh-blfile" type="file" onChange={(e) => setBlFile(e.target.files?.[0] || null)} />
+              {editing?.blFile ? (
+                <small style={{ color: 'var(--text-muted)' }}>
+                  Current:{' '}
+                  <a href={uploadUrl(editing.blFile)} target="_blank" rel="noopener noreferrer">
+                    {editing.blFile}
+                  </a>
+                  {blFile ? ' (will be replaced)' : ''}
+                </small>
+              ) : null}
+            </div>
+            <div>
+              <label htmlFor="sh-docsfile">Shipping documents file</label>
+              <input id="sh-docsfile" type="file" onChange={(e) => setDocsFile(e.target.files?.[0] || null)} />
+              {editingDocs ? (
+                <small style={{ color: 'var(--text-muted)' }}>
+                  Current:{' '}
+                  <a href={uploadUrl(editingDocs)} target="_blank" rel="noopener noreferrer">
+                    {editingDocs}
+                  </a>
+                  {docsFile ? ' (will be replaced)' : ''}
+                </small>
+              ) : null}
+            </div>
+            <div>
+              <label htmlFor="sh-notes">Notes</label>
+              <textarea
+                id="sh-notes"
+                rows={3}
+                value={form.notes}
+                onChange={(e) => setField('notes', e.target.value)}
+              />
+            </div>
+          </div>
+
+          <div className="form-actions">
+            <button type="submit" className="btn" id="shSubmitBtn" disabled={saving || !canEdit}>
+              {saving ? 'Saving…' : editing ? 'Save changes' : 'Save shipment'}
+            </button>
+            {editing ? (
+              <button type="button" className="action-btn" id="shCancelEditBtn" disabled={saving} onClick={closeModal}>
+                Cancel edit
+              </button>
+            ) : null}
+          </div>
+        </form>
       </div>
 
       {loading ? (
@@ -618,203 +857,6 @@ export default function ShipmentsPage() {
             </tbody>
           </table>
         </div>
-      )}
-
-      {modalOpen && (
-        <Modal
-          large
-          title={editing ? 'Edit shipment' : 'Create shipment'}
-          onClose={closeModal}
-          footer={
-            <>
-              <button type="button" className="action-btn" onClick={closeModal} disabled={saving}>
-                Cancel
-              </button>
-              <button type="submit" form="shipment-form" className="btn" disabled={saving}>
-                {saving ? 'Saving…' : editing ? 'Save changes' : 'Save shipment'}
-              </button>
-            </>
-          }
-        >
-          <form id="shipment-form" onSubmit={handleSubmit}>
-            <div className="form-grid">
-              <Field label="Indent" htmlFor="sh-indent" required className="span-2">
-                <select
-                  id="sh-indent"
-                  value={form.indentId}
-                  onChange={(e) => onIndentChange(e.target.value)}
-                  required
-                  disabled={!!editing}
-                >
-                  <option value="">Select indent</option>
-                  {indents.map((i) => {
-                    const c = contractOf(i)
-                    const supplier = nameOf(c?.supplier, ['companyName'])
-                    const contractNo = c?.contractNumber || ''
-                    const parts = [i.indentNumber, contractNo].filter(Boolean)
-                    const taken = !editing && !!shipmentForIndent(i._id)
-                    return (
-                      <option key={i._id} value={i._id} disabled={taken}>
-                        {parts.join(' — ')}
-                        {hasDisplayName(supplier) ? ` (${supplier})` : ''}
-                        {taken ? ' — shipment exists' : ''}
-                      </option>
-                    )
-                  })}
-                </select>
-              </Field>
-              <Field label="Shipment number" htmlFor="sh-number" required>
-                <input
-                  id="sh-number"
-                  value={form.shipmentNumber}
-                  onChange={(e) => setField('shipmentNumber', e.target.value)}
-                  required
-                />
-              </Field>
-              <Field label="Status" htmlFor="sh-status" required>
-                <select
-                  id="sh-status"
-                  value={form.status}
-                  onChange={(e) => setField('status', e.target.value)}
-                  required
-                >
-                  {STATUSES.map((st) => (
-                    <option key={st} value={st}>
-                      {st}
-                    </option>
-                  ))}
-                </select>
-              </Field>
-              <Field label="Shipment type" htmlFor="sh-type">
-                <select id="sh-type" value={form.shipmentType} onChange={(e) => setField('shipmentType', e.target.value)}>
-                  <option value="">—</option>
-                  {SHIPMENT_TYPES.map((t) => (
-                    <option key={t} value={t}>
-                      {t}
-                    </option>
-                  ))}
-                </select>
-              </Field>
-              <Field label="Vessel name" htmlFor="sh-vessel">
-                <input id="sh-vessel" value={form.vesselName} onChange={(e) => setField('vesselName', e.target.value)} />
-              </Field>
-              <Field label="B/L number" htmlFor="sh-bl">
-                <input id="sh-bl" value={form.blNumber} onChange={(e) => setField('blNumber', e.target.value)} />
-              </Field>
-              <Field label="Shipment date" htmlFor="sh-date">
-                <input
-                  id="sh-date"
-                  type="date"
-                  value={form.shipmentDate}
-                  onChange={(e) => setField('shipmentDate', e.target.value)}
-                />
-              </Field>
-              <Field label="ETA" htmlFor="sh-eta">
-                <input id="sh-eta" type="date" value={form.eta} onChange={(e) => setField('eta', e.target.value)} />
-              </Field>
-              <Field label="Port of loading" htmlFor="sh-pol">
-                <input
-                  id="sh-pol"
-                  value={form.portOfLoading}
-                  onChange={(e) => setField('portOfLoading', e.target.value)}
-                />
-              </Field>
-              <Field label="Port of discharge" htmlFor="sh-pod">
-                <input
-                  id="sh-pod"
-                  value={form.portOfDischarge}
-                  onChange={(e) => setField('portOfDischarge', e.target.value)}
-                />
-              </Field>
-              <Field label="Shipped quantity" htmlFor="sh-qty">
-                <input
-                  id="sh-qty"
-                  type="number"
-                  min="0"
-                  step="any"
-                  value={form.shippedQuantity}
-                  onChange={(e) => setField('shippedQuantity', e.target.value)}
-                />
-              </Field>
-              <Field label="Quantity unit" htmlFor="sh-unit">
-                <select
-                  id="sh-unit"
-                  value={form.shippedQuantityUnit}
-                  onChange={(e) => setField('shippedQuantityUnit', e.target.value)}
-                >
-                  {QUANTITY_UNITS.map((u) => (
-                    <option key={u} value={u}>
-                      {u}
-                    </option>
-                  ))}
-                </select>
-              </Field>
-              <Field label="Free days" htmlFor="sh-free">
-                <input
-                  id="sh-free"
-                  type="number"
-                  min="0"
-                  step="1"
-                  value={form.freeDays}
-                  onChange={(e) => setField('freeDays', e.target.value)}
-                />
-              </Field>
-            </div>
-
-            {selectedIndent && (selectedIndent.lines || []).length > 0 && (
-              <div className="panel" style={{ marginTop: 18, marginBottom: 0 }}>
-                <div className="panel-title">Indent lines on this shipment</div>
-                {(selectedIndent.lines || []).map((l, i) => {
-                  const id = String(l._id || '')
-                  return (
-                    <label key={id || i} className="checkbox-row" style={{ margin: '6px 0' }}>
-                      <input
-                        type="checkbox"
-                        disabled={!id}
-                        checked={id ? selectedLines.includes(id) : false}
-                        onChange={() => id && toggleLine(id)}
-                      />
-                      <span>
-                        {nameOf(l.client, ['companyName'])} / {nameOf(l.product, ['name'])} ({fmtQty(l.quantity)}{' '}
-                        {l.quantityUnit || 'MT'})
-                      </span>
-                    </label>
-                  )
-                })}
-              </div>
-            )}
-
-            <div className="form-grid" style={{ marginTop: 18 }}>
-              <Field label="Bill of lading file" htmlFor="sh-blfile">
-                <input id="sh-blfile" type="file" onChange={(e) => setBlFile(e.target.files?.[0] || null)} />
-                {editing?.blFile && (
-                  <small style={{ color: 'var(--text-muted)' }}>
-                    Current:{' '}
-                    <a href={uploadUrl(editing.blFile)} target="_blank" rel="noopener noreferrer">
-                      {editing.blFile}
-                    </a>
-                    {blFile ? ' (will be replaced)' : ''}
-                  </small>
-                )}
-              </Field>
-              <Field label="Shipping documents file" htmlFor="sh-docsfile">
-                <input id="sh-docsfile" type="file" onChange={(e) => setDocsFile(e.target.files?.[0] || null)} />
-                {editingDocs && (
-                  <small style={{ color: 'var(--text-muted)' }}>
-                    Current:{' '}
-                    <a href={uploadUrl(editingDocs)} target="_blank" rel="noopener noreferrer">
-                      {editingDocs}
-                    </a>
-                    {docsFile ? ' (will be replaced)' : ''}
-                  </small>
-                )}
-              </Field>
-              <Field label="Notes" htmlFor="sh-notes" className="span-2">
-                <textarea id="sh-notes" rows={3} value={form.notes} onChange={(e) => setField('notes', e.target.value)} />
-              </Field>
-            </div>
-          </form>
-        </Modal>
       )}
     </>
   )

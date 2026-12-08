@@ -3635,11 +3635,17 @@ th.checkbox-col input {
   margin-bottom: 8px;
 }
 
-.entity-link-drafts .link-draft-add select {
+.entity-link-drafts .link-draft-add select,
+.entity-link-drafts .link-draft-add .searchable-select-wrap {
   flex: 1 1 220px;
   min-width: 0;
-  min-height: 40px;
-  height: 40px;
+}
+
+.entity-link-drafts .link-draft-add select,
+.entity-link-drafts .link-draft-add .searchable-select-trigger {
+  min-height: var(--control-h, 40px);
+  height: var(--control-h, 40px);
+  box-sizing: border-box;
 }
 
 .entity-link-drafts .link-draft-list {

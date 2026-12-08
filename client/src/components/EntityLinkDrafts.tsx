@@ -1,4 +1,5 @@
 import { useMemo, useState } from 'react'
+import { SearchableSelect } from '@/components/SearchableSelect'
 
 export type DraftSupplierLink = {
   supplierId: string
@@ -61,21 +62,17 @@ export function ProductLinkDrafts({
       <div className="link-draft-block">
         <strong>Suppliers</strong>
         <div className="link-draft-add">
-          <select
-            value={supplierId}
-            disabled={disabled}
-            onChange={(e) => setSupplierId(e.target.value)}
+          <SearchableSelect
             aria-label="Add supplier link"
-          >
-            <option value="">Select supplier…</option>
-            {suppliers
+            disabled={disabled}
+            placeholder="Select supplier…"
+            searchPlaceholder="Search suppliers…"
+            value={supplierId}
+            onChange={setSupplierId}
+            options={suppliers
               .filter((s) => !usedSuppliers.has(s._id))
-              .map((s) => (
-                <option key={s._id} value={s._id}>
-                  {labelOf(s)}
-                </option>
-              ))}
-          </select>
+              .map((s) => ({ value: s._id, label: labelOf(s) }))}
+          />
           <button
             type="button"
             className="btn btn-secondary btn-sm"
@@ -174,21 +171,17 @@ export function ProductLinkDrafts({
       <div className="link-draft-block">
         <strong>Clients</strong>
         <div className="link-draft-add">
-          <select
-            value={clientId}
-            disabled={disabled}
-            onChange={(e) => setClientId(e.target.value)}
+          <SearchableSelect
             aria-label="Add client link"
-          >
-            <option value="">Select client…</option>
-            {clients
+            disabled={disabled}
+            placeholder="Select client…"
+            searchPlaceholder="Search clients…"
+            value={clientId}
+            onChange={setClientId}
+            options={clients
               .filter((c) => !usedClients.has(c._id))
-              .map((c) => (
-                <option key={c._id} value={c._id}>
-                  {labelOf(c)}
-                </option>
-              ))}
-          </select>
+              .map((c) => ({ value: c._id, label: labelOf(c) }))}
+          />
           <button
             type="button"
             className="btn btn-secondary btn-sm"
@@ -266,21 +259,17 @@ export function ProductAttachmentDrafts({
       <div className="form-section-title">{title}</div>
       <p className="form-hint">Choose products to link after save.</p>
       <div className="link-draft-add">
-        <select
-          value={productId}
-          disabled={disabled}
-          onChange={(e) => setProductId(e.target.value)}
+        <SearchableSelect
           aria-label="Add product link"
-        >
-          <option value="">Select product…</option>
-          {products
+          disabled={disabled}
+          placeholder="Select product…"
+          searchPlaceholder="Search products…"
+          value={productId}
+          onChange={setProductId}
+          options={products
             .filter((p) => !used.has(p._id))
-            .map((p) => (
-              <option key={p._id} value={p._id}>
-                {labelOf(p)}
-              </option>
-            ))}
-        </select>
+            .map((p) => ({ value: p._id, label: labelOf(p) }))}
+        />
         <button
           type="button"
           className="btn btn-secondary btn-sm"

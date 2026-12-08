@@ -4,6 +4,7 @@ import { useUrlSearch } from '@/hooks/useUrlSearch'
 import { api, apiForm, ApiError } from '@/api/client'
 import { ContactsEditor, emptyContact } from '@/components/ContactsEditor'
 import { CountryPicker } from '@/components/CountryPicker'
+import { SearchableSelect } from '@/components/SearchableSelect'
 import {
   ProductAttachmentDrafts,
   type DraftProductLink,
@@ -1139,19 +1140,17 @@ function ClientDetail({
           </div>
         )}
         {canEdit && (
-          <div className="products-toolbar" style={{ marginTop: 12, marginBottom: 0 }}>
-            <div className="field" style={{ minWidth: 240 }}>
-              <select value={pick} onChange={(e) => setPick(e.target.value)} aria-label="Product to link">
-                <option value="">Link a product…</option>
-                {products
-                  .filter((p) => !linkedIds.has(p._id))
-                  .map((p) => (
-                    <option key={p._id} value={p._id}>
-                      {p.name}
-                    </option>
-                  ))}
-              </select>
-            </div>
+          <div className="link-attach-row">
+            <SearchableSelect
+              aria-label="Product to link"
+              placeholder="Link a product…"
+              searchPlaceholder="Search products…"
+              value={pick}
+              onChange={setPick}
+              options={products
+                .filter((p) => !linkedIds.has(p._id))
+                .map((p) => ({ value: p._id, label: p.name || p._id }))}
+            />
             <input type="text" placeholder="Notes (optional)" value={notes} onChange={(e) => setNotes(e.target.value)} />
             <button type="button" className="btn" disabled={!pick || busy} onClick={() => void addLink()}>
               Link product

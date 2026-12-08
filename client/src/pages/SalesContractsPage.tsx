@@ -4,6 +4,7 @@ import { useUrlSearch } from '@/hooks/useUrlSearch'
 import { useSort } from '@/hooks/useSort'
 import { api, apiForm } from '@/api/client'
 import { CountryPicker } from '@/components/CountryPicker'
+import { SearchableSelect } from '@/components/SearchableSelect'
 import { RowActionsMenu } from '@/components/RowActionsMenu'
 import { useAuth } from '@/context/AuthContext'
 import { useToast } from '@/context/ToastContext'
@@ -705,20 +706,18 @@ export default function SalesContractsPage() {
           <div className="sc-form-row">
             <div>
               <label htmlFor="scSupplier">Supplier *</label>
-              <select
+              <SearchableSelect
                 id="scSupplier"
                 required
+                placeholder="Select supplier…"
+                searchPlaceholder="Search suppliers…"
                 value={form.supplierId}
-                onChange={(e) => onSupplierChange(e.target.value)}
-              >
-                <option value="">Select supplier</option>
-                {suppliers.map((s) => (
-                  <option key={s._id} value={s._id}>
-                    {s.companyName}
-                    {s.country ? ` (${s.country})` : ''}
-                  </option>
-                ))}
-              </select>
+                onChange={onSupplierChange}
+                options={suppliers.map((s) => ({
+                  value: s._id,
+                  label: `${s.companyName || s._id}${s.country ? ` (${s.country})` : ''}`,
+                }))}
+              />
             </div>
             <div>
               <label htmlFor="scOriginCountry">Origin (country) *</label>
@@ -811,20 +810,18 @@ export default function SalesContractsPage() {
                 {lines.map((l) => (
                   <tr key={l.key}>
                     <td>
-                      <select
+                      <SearchableSelect
                         className="sc-line-product"
                         required
+                        placeholder="Select product…"
+                        searchPlaceholder="Search products…"
                         value={l.productId}
-                        onChange={(e) => updateLine(l.key, { productId: e.target.value })}
-                      >
-                        <option value="">Select product</option>
-                        {products.map((p) => (
-                          <option key={p._id} value={p._id}>
-                            {p.name}
-                            {p.hsCode ? ` (${p.hsCode})` : ''}
-                          </option>
-                        ))}
-                      </select>
+                        onChange={(productId) => updateLine(l.key, { productId })}
+                        options={products.map((p) => ({
+                          value: p._id,
+                          label: `${p.name || p._id}${p.hsCode ? ` (${p.hsCode})` : ''}`,
+                        }))}
+                      />
                     </td>
                     <td>
                       <input

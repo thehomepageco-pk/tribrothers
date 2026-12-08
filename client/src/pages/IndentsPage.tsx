@@ -4,6 +4,7 @@ import { useUrlSearch } from '@/hooks/useUrlSearch'
 import { useSort } from '@/hooks/useSort'
 import { api } from '@/api/client'
 import { RowActionsMenu } from '@/components/RowActionsMenu'
+import { SearchableSelect } from '@/components/SearchableSelect'
 import { useAuth } from '@/context/AuthContext'
 import { useToast } from '@/context/ToastContext'
 import { compareValues } from '@/lib/entity'
@@ -693,25 +694,24 @@ export default function IndentsPage() {
           <div className="ind-form-row">
             <div style={{ gridColumn: '1 / -1' }}>
               <label htmlFor="indSalesContract">Sales contract *</label>
-              <select
+              <SearchableSelect
                 id="indSalesContract"
                 required
+                placeholder="Select sales contract…"
+                searchPlaceholder="Search contract or supplier…"
                 value={form.salesContractId}
-                onChange={(e) => onContractChange(e.target.value)}
-              >
-                <option value="">Select sales contract</option>
-                {contracts.map((c) => {
+                onChange={onContractChange}
+                options={contracts.map((c) => {
                   const supplier = nameOf(c.supplier, ['companyName'])
                   const rem = fmtQty(c.remainingQuantity ?? c.totalQuantity)
-                  return (
-                    <option key={c._id} value={c._id}>
-                      {c.contractNumber}
-                      {hasDisplayName(supplier) ? ` — ${supplier}` : ''}
-                      {` (remaining: ${rem})`}
-                    </option>
-                  )
+                  return {
+                    value: c._id,
+                    label: `${c.contractNumber || c._id}${
+                      hasDisplayName(supplier) ? ` — ${supplier}` : ''
+                    } (remaining: ${rem})`,
+                  }
                 })}
-              </select>
+              />
             </div>
           </div>
 
@@ -866,33 +866,31 @@ export default function IndentsPage() {
                 {lines.map((l) => (
                   <tr key={l.key}>
                     <td>
-                      <select
+                      <SearchableSelect
                         required
-                        value={l.lineKey}
-                        onChange={(e) => onLineProductChange(l.key, e.target.value)}
                         disabled={!selectedContract}
-                      >
-                        <option value="">Select product</option>
-                        {selectedContractLines.map((cl, i) => (
-                          <option key={lineKeyOf(cl) + i} value={lineKeyOf(cl)}>
-                            {productLineOptionLabel(cl, i)}
-                          </option>
-                        ))}
-                      </select>
+                        placeholder="Select product…"
+                        searchPlaceholder="Search product lines…"
+                        value={l.lineKey}
+                        onChange={(lineKey) => onLineProductChange(l.key, lineKey)}
+                        options={selectedContractLines.map((cl, i) => ({
+                          value: lineKeyOf(cl),
+                          label: productLineOptionLabel(cl, i),
+                        }))}
+                      />
                     </td>
                     <td>
-                      <select
+                      <SearchableSelect
                         required
+                        placeholder="Select client…"
+                        searchPlaceholder="Search clients…"
                         value={l.clientId}
-                        onChange={(e) => onLineClientChange(l.key, e.target.value)}
-                      >
-                        <option value="">Select client</option>
-                        {clients.map((c) => (
-                          <option key={c._id} value={c._id}>
-                            {c.companyName}
-                          </option>
-                        ))}
-                      </select>
+                        onChange={(clientId) => onLineClientChange(l.key, clientId)}
+                        options={clients.map((c) => ({
+                          value: c._id,
+                          label: c.companyName || c._id,
+                        }))}
+                      />
                     </td>
                     <td>
                       <input

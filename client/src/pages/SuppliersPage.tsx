@@ -4,6 +4,7 @@ import { useUrlSearch } from '@/hooks/useUrlSearch'
 import { api, apiForm, ApiError } from '@/api/client'
 import { ContactsEditor, emptyContact } from '@/components/ContactsEditor'
 import { CountryPicker } from '@/components/CountryPicker'
+import { SearchableSelect } from '@/components/SearchableSelect'
 import {
   ProductAttachmentDrafts,
   type DraftProductLink,
@@ -1148,16 +1149,15 @@ function SupplierDetail({
             <div className="form-grid">
               <div className="field span-2">
                 <label>Product</label>
-                <select value={addProduct} onChange={(e) => setAddProduct(e.target.value)}>
-                  <option value="">Select product…</option>
-                  {products
+                <SearchableSelect
+                  placeholder="Select product…"
+                  searchPlaceholder="Search products…"
+                  value={addProduct}
+                  onChange={setAddProduct}
+                  options={products
                     .filter((p) => !linkedIds.has(p._id))
-                    .map((p) => (
-                      <option key={p._id} value={p._id}>
-                        {p.name}
-                      </option>
-                    ))}
-                </select>
+                    .map((p) => ({ value: p._id, label: p.name || p._id }))}
+                />
               </div>
               <LinkFields form={addForm} onChange={setAddForm} />
               <div className="field span-2">

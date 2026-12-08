@@ -10,6 +10,7 @@ import {
 import { EntityImportPanel } from '@/components/EntityImportPanel'
 import { RowActionsMenu } from '@/components/RowActionsMenu'
 import { Info } from '@/components/ui/Info'
+import { SearchableSelect } from '@/components/SearchableSelect'
 import { Modal } from '@/components/ui/Modal'
 import { useAuth } from '@/context/AuthContext'
 import { useToast } from '@/context/ToastContext'
@@ -1142,19 +1143,17 @@ function ProductDetail({
               </div>
             )}
             {canEdit && (
-              <div className="products-toolbar" style={{ marginTop: 12, marginBottom: 0 }}>
-                <div className="field" style={{ minWidth: 220 }}>
-                  <select value={supplierPick} onChange={(e) => setSupplierPick(e.target.value)} aria-label="Supplier to link">
-                    <option value="">Link a supplier…</option>
-                    {suppliers
-                      .filter((s) => !linkedSupplierIds.has(s._id))
-                      .map((s) => (
-                        <option key={s._id} value={s._id}>
-                          {s.companyName}
-                        </option>
-                      ))}
-                  </select>
-                </div>
+              <div className="link-attach-row">
+                <SearchableSelect
+                  aria-label="Supplier to link"
+                  placeholder="Link a supplier…"
+                  searchPlaceholder="Search suppliers…"
+                  value={supplierPick}
+                  onChange={setSupplierPick}
+                  options={suppliers
+                    .filter((s) => !linkedSupplierIds.has(s._id))
+                    .map((s) => ({ value: s._id, label: s.companyName || s._id }))}
+                />
                 <input
                   type="text"
                   placeholder="Notes (optional)"
@@ -1210,19 +1209,17 @@ function ProductDetail({
               </div>
             )}
             {canEdit && (
-              <div className="products-toolbar" style={{ marginTop: 12, marginBottom: 0 }}>
-                <div className="field" style={{ minWidth: 220 }}>
-                  <select value={clientPick} onChange={(e) => setClientPick(e.target.value)} aria-label="Client to link">
-                    <option value="">Link a client…</option>
-                    {clients
-                      .filter((c) => !linkedClientIds.has(c._id))
-                      .map((c) => (
-                        <option key={c._id} value={c._id}>
-                          {c.companyName}
-                        </option>
-                      ))}
-                  </select>
-                </div>
+              <div className="link-attach-row">
+                <SearchableSelect
+                  aria-label="Client to link"
+                  placeholder="Link a client…"
+                  searchPlaceholder="Search clients…"
+                  value={clientPick}
+                  onChange={setClientPick}
+                  options={clients
+                    .filter((c) => !linkedClientIds.has(c._id))
+                    .map((c) => ({ value: c._id, label: c.companyName || c._id }))}
+                />
                 <input
                   type="text"
                   placeholder="Notes (optional)"

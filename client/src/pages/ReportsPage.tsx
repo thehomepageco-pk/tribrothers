@@ -173,24 +173,25 @@ export default function ReportsPage() {
   useEffect(() => { document.title = 'Reports & Analytics'; }, [])
 
   const now = new Date()
-  const [mode, setMode] = useState<Mode>('month')
+  // Default to full year — monthly windows are often empty and look like “all zeros”.
+  const [mode, setMode] = useState<Mode>('year')
   const [year, setYear] = useState(String(now.getFullYear()))
   const [month, setMonth] = useState(String(now.getMonth() + 1))
-  const [from, setFrom] = useState(new Date(now.getFullYear(), now.getMonth(), 1).toISOString().slice(0, 10))
+  const [from, setFrom] = useState(new Date(now.getFullYear(), 0, 1).toISOString().slice(0, 10))
   const [to, setTo] = useState(now.toISOString().slice(0, 10))
   const [currency, setCurrency] = useState<Currency>('USD')
-  const buildQs = () => {
+  const buildQs = (nextMode = mode, nextYear = year, nextMonth = month, nextFrom = from, nextTo = to) => {
     const p = new URLSearchParams()
-    if (mode === 'custom') {
-      p.set('from', from)
-      p.set('to', to)
+    if (nextMode === 'custom') {
+      p.set('from', nextFrom)
+      p.set('to', nextTo)
     } else {
-      p.set('year', year)
-      if (mode === 'month') p.set('month', month)
+      p.set('year', nextYear)
+      if (nextMode === 'month') p.set('month', nextMonth)
     }
     return p.toString()
   }
-  const [activeQs, setActiveQs] = useState(buildQs)
+  const [activeQs, setActiveQs] = useState(() => buildQs('year', String(now.getFullYear())))
 
   const enabled = true
   const summaryQ = useQuery({ queryKey: ['report-summary', activeQs], queryFn: () => api<Summary>(`/api/reports/summary?${activeQs}`), enabled })
@@ -355,6 +356,14 @@ export default function ReportsPage() {
       <p style={{ marginBottom: 16, color: 'var(--text-secondary)' }}>
         Showing: <strong>{periodLabel}</strong>
       </p>
+
+      {!loading && !firstError && !n(s.contracts) && !n(s.indents) && !n(s.invoices) && !n(s.quotations) ? (
+        <div className="panel" style={{ marginBottom: 16, color: 'var(--text-secondary)' }}>
+          No contracts, indents, invoices, or quotations in this period. Switch the year (or use a custom
+          range) and click <strong>Apply</strong> — Reports only counts records dated inside the selected
+          window.
+        </div>
+      ) : null}
 
       {firstError ? (
         <div className="panel" role="alert" style={{ color: 'var(--error)' }}>

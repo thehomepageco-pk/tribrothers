@@ -5235,11 +5235,48 @@ async function loadReportCurrencySettings() {
   };
 }
 
+const REPORT_INDENT_CONTRACT_POPULATE = {
+  path: 'salesContract',
+  select:
+    'contractNumber productLines product price quantity quantityUnit priceCurrency supplier',
+  populate: [
+    { path: 'supplier', select: 'companyName' },
+    { path: 'productLines.product', select: 'name' },
+  ],
+};
+
+function reportIndentCommission(indent) {
+  const contract =
+    indent && indent.salesContract && typeof indent.salesContract === 'object'
+      ? indent.salesContract
+      : null;
+  return computeIndentCommissionDetails(indent, contract);
+}
+
 function sumIndentsCommissionUsd(indents, usdToPkrRate) {
-  return (indents || []).reduce(
-    (sum, ind) => sum + amountInUsd(indentCommissionTotal(ind), ind.commissionCurrency, usdToPkrRate),
-    0
-  );
+  return (indents || []).reduce((sum, ind) => {
+    const details = reportIndentCommission(ind);
+    return sum + amountInUsd(details.amount, details.currency, usdToPkrRate);
+  }, 0);
+}
+
+function shipmentDateMatchFilter(start, end) {
+  const byShipment = dateFieldMatchFilter('shipmentDate', start, end);
+  const byEtd = dateFieldMatchFilter('etd', start, end);
+  const byCreated = dateMatchFilter(start, end);
+  return {
+    $or: [
+      byShipment,
+      { $and: [{ $or: [{ shipmentDate: null }, { shipmentDate: { $exists: false } }] }, byEtd] },
+      {
+        $and: [
+          { $or: [{ shipmentDate: null }, { shipmentDate: { $exists: false } }] },
+          { $or: [{ etd: null }, { etd: { $exists: false } }] },
+          byCreated,
+        ],
+      },
+    ],
+  };
 }
 
 function sumContractsValueUsd(contracts, usdToPkrRate) {
@@ -5271,7 +5308,7 @@ app.get('/api/reports/summary', requirePermission('quotes'), async (req, res) =>
     const indentMatch = dateFieldMatchFilter('indentDate', range.start, range.end);
     const invoiceMatch = dateFieldMatchFilter('invoiceDate', range.start, range.end);
     const paymentMatch = dateFieldMatchFilter('paymentDate', range.start, range.end);
-    const shipmentMatch = dateMatchFilter(range.start, range.end);
+    const shipmentMatch = shipmentDateMatchFilter(range.start, range.end);
 
     const periodMs = range.end - range.start;
     const prevEnd = new Date(range.start.getTime() - 1);
@@ -5343,14 +5380,14 @@ app.get('/api/reports/summary', requirePermission('quotes'), async (req, res) =>
       ]),
       SalesContract.find(contractMatch).lean(),
       SalesContract.find(prevContractMatch).lean(),
-      Indent.find(indentMatch).lean(),
-      Indent.find(prevIndentMatch).lean(),
+      Indent.find(indentMatch).populate(REPORT_INDENT_CONTRACT_POPULATE).lean(),
+      Indent.find(prevIndentMatch).populate(REPORT_INDENT_CONTRACT_POPULATE).lean(),
       Invoice.find(invoiceMatch).lean(),
       Invoice.find(prevInvoiceMatch).lean(),
       Payment.find(paymentMatch).lean(),
       Payment.find(prevPaymentMatch).lean(),
       Shipment.countDocuments(shipmentMatch),
-      Shipment.countDocuments(dateMatchFilter(prevStart, prevEnd)),
+      Shipment.countDocuments(shipmentDateMatchFilter(prevStart, prevEnd)),
       SalesContract.countDocuments(contractMatch),
       SalesContract.countDocuments(prevContractMatch),
       Indent.countDocuments(indentMatch),
@@ -5451,7 +5488,9 @@ app.get('/api/reports/timeline', requirePermission('quotes'), async (req, res) =
       Quotation.find(quoteMatch).select('finalPrice margin createdAt').lean(),
       Offer.find(quoteMatch).select('createdAt').lean(),
       SalesContract.find(dateFieldMatchFilter('contractDate', range.start, range.end)).lean(),
-      Indent.find(dateFieldMatchFilter('indentDate', range.start, range.end)).lean(),
+      Indent.find(dateFieldMatchFilter('indentDate', range.start, range.end))
+        .populate(REPORT_INDENT_CONTRACT_POPULATE)
+        .lean(),
       Invoice.find(dateFieldMatchFilter('invoiceDate', range.start, range.end)).lean(),
       Payment.find(dateFieldMatchFilter('paymentDate', range.start, range.end)).lean(),
     ]);
@@ -5480,11 +5519,8 @@ app.get('/api/reports/timeline', requirePermission('quotes'), async (req, res) =
       const key = timelineBucketKey(ind.indentDate, granularity);
       if (!seriesMap[key]) return;
       seriesMap[key].indents += 1;
-      seriesMap[key].commission += amountInUsd(
-        indentCommissionTotal(ind),
-        ind.commissionCurrency,
-        usdToPkrRate
-      );
+      const details = reportIndentCommission(ind);
+      seriesMap[key].commission += amountInUsd(details.amount, details.currency, usdToPkrRate);
     });
 
     invoices.forEach((inv) => {
@@ -5609,7 +5645,7 @@ app.get('/api/reports/operations', requirePermission('quotes'), async (req, res)
 
     const [indents, contracts, invoices, payments, shipments] = await Promise.all([
       Indent.find(dateFieldMatchFilter('indentDate', range.start, range.end))
-        .populate({ path: 'salesContract', select: 'contractNumber priceCurrency supplier', populate: { path: 'supplier', select: 'companyName' } })
+        .populate(REPORT_INDENT_CONTRACT_POPULATE)
         .populate('lines.client', 'companyName')
         .populate('lines.product', 'name')
         .sort({ indentDate: -1 })
@@ -5627,25 +5663,28 @@ app.get('/api/reports/operations', requirePermission('quotes'), async (req, res)
         .populate({ path: 'invoice', select: 'invoiceNumber client', populate: { path: 'client', select: 'companyName' } })
         .sort({ paymentDate: -1 })
         .lean(),
-      Shipment.find(dateMatchFilter(range.start, range.end))
+      Shipment.find(shipmentDateMatchFilter(range.start, range.end))
         .populate('salesContract', 'contractNumber')
-        .sort({ createdAt: -1 })
+        .sort({ shipmentDate: -1, createdAt: -1 })
         .lean(),
     ]);
 
-    const indentRows = indents.map((ind) => ({
-      _id: ind._id,
-      indentNumber: ind.indentNumber,
-      indentDate: ind.indentDate,
-      contractNumber: ind.salesContract?.contractNumber || '',
-      supplierName: ind.salesContract?.supplier?.companyName || '',
-      qtyMt: indentQtyInMt(ind),
-      commissionPerMt: ind.commissionPerMt || 0,
-      commissionCurrency: ind.commissionCurrency || 'USD',
-      commissionTotal: indentCommissionTotal(ind),
-      commissionUsd: amountInUsd(indentCommissionTotal(ind), ind.commissionCurrency, usdToPkrRate),
-      clients: (ind.lines || []).map((l) => l.client?.companyName).filter(Boolean).join(', '),
-    }));
+    const indentRows = indents.map((ind) => {
+      const details = reportIndentCommission(ind);
+      return {
+        _id: ind._id,
+        indentNumber: ind.indentNumber,
+        indentDate: ind.indentDate,
+        contractNumber: ind.salesContract?.contractNumber || '',
+        supplierName: ind.salesContract?.supplier?.companyName || '',
+        qtyMt: indentQtyInMt(ind),
+        commissionPerMt: details.ratePerMt || ind.commissionPerMt || 0,
+        commissionCurrency: details.currency || ind.commissionCurrency || 'USD',
+        commissionTotal: details.amount,
+        commissionUsd: amountInUsd(details.amount, details.currency, usdToPkrRate),
+        clients: (ind.lines || []).map((l) => l.client?.companyName).filter(Boolean).join(', '),
+      };
+    });
 
     const contractRows = contracts.map((c) => ({
       contractNumber: c.contractNumber,
