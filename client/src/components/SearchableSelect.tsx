@@ -61,11 +61,12 @@ export function SearchableSelect({
     const openUp = spaceBelow < 220 && rect.top > spaceBelow
     setMenuStyle({
       position: 'fixed',
-      left: rect.left,
+      left: Math.max(8, Math.min(rect.left, window.innerWidth - width - 8)),
       width,
       top: openUp ? undefined : rect.bottom + 4,
       bottom: openUp ? window.innerHeight - rect.top + 4 : undefined,
-      zIndex: 6000,
+      // Above .modal-backdrop (10000) / .modal (10001)
+      zIndex: 20050,
     })
   }
 
@@ -84,22 +85,24 @@ export function SearchableSelect({
     if (!open) return
     positionMenu()
     const t = window.setTimeout(() => searchRef.current?.focus(), 0)
+    const menuId = `${fieldId}-menu`
     function onDoc(e: MouseEvent) {
-      const t = e.target as Node
-      if (wrapRef.current?.contains(t)) return
-      const menu = document.getElementById(`${fieldId}-menu`)
-      if (menu?.contains(t)) return
+      const node = e.target as Node
+      if (wrapRef.current?.contains(node)) return
+      const menu = document.getElementById(menuId)
+      if (menu?.contains(node)) return
       close()
     }
     function onScroll() {
       positionMenu()
     }
-    document.addEventListener('mousedown', onDoc)
+    // Capture phase so we still see outside clicks even if modal stops bubbling.
+    document.addEventListener('mousedown', onDoc, true)
     window.addEventListener('resize', onScroll)
     window.addEventListener('scroll', onScroll, true)
     return () => {
       window.clearTimeout(t)
-      document.removeEventListener('mousedown', onDoc)
+      document.removeEventListener('mousedown', onDoc, true)
       window.removeEventListener('resize', onScroll)
       window.removeEventListener('scroll', onScroll, true)
     }
@@ -116,7 +119,13 @@ export function SearchableSelect({
         aria-expanded={open}
         aria-label={ariaLabel}
         disabled={disabled}
-        onClick={() => {
+        onMouseDown={(e) => {
+          // Keep focus/open ahead of any outside mousedown handlers (e.g. modal).
+          e.stopPropagation()
+        }}
+        onClick={(e) => {
+          e.preventDefault()
+          e.stopPropagation()
           if (disabled) return
           if (open) close()
           else {
@@ -155,6 +164,7 @@ export function SearchableSelect({
               className="searchable-select-dropdown open"
               style={menuStyle}
               role="listbox"
+              onMouseDown={(e) => e.stopPropagation()}
             >
               <input
                 ref={searchRef}
