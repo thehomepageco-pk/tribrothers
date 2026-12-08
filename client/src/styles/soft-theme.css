@@ -2289,6 +2289,178 @@ th.checkbox-col input {
   border-top: 1px solid var(--border);
 }
 
+.dash-ops-charts {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+  margin-bottom: 14px;
+}
+
+.dash-ops-chart-card {
+  background: #fff;
+  border: 1px solid var(--border);
+  border-radius: 18px;
+  padding: 14px 16px 12px;
+}
+
+.dash-ops-chart-card h3 {
+  margin: 0 0 10px;
+  font-size: 0.9rem;
+  font-weight: 700;
+}
+
+.ops-ring {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 16px 20px;
+}
+
+.ops-ring-visual {
+  position: relative;
+  flex: 0 0 auto;
+}
+
+.ops-ring-orbit {
+  transform-origin: center;
+  animation: ops-ring-spin 16s linear infinite;
+}
+
+.ops-ring.is-paused .ops-ring-orbit {
+  animation-play-state: paused;
+}
+
+@keyframes ops-ring-spin {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.ops-ring-slice {
+  transform-origin: center;
+  transition: opacity 0.18s ease, filter 0.18s ease, transform 0.18s ease;
+}
+
+.ops-ring-slice.is-active {
+  filter: brightness(1.08);
+  transform: scale(1.03);
+}
+
+.ops-ring-slice.is-dim {
+  opacity: 0.38;
+}
+
+.ops-ring-center {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  pointer-events: none;
+  text-align: center;
+  padding: 18px;
+}
+
+.ops-ring-center strong {
+  font-size: 1.55rem;
+  font-weight: 750;
+  letter-spacing: -0.03em;
+  line-height: 1;
+  color: var(--text);
+}
+
+.ops-ring-center span {
+  display: block;
+  margin-top: 4px;
+  font-size: 0.72rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--text-secondary);
+  max-width: 9rem;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.ops-ring-center small {
+  display: block;
+  margin-top: 2px;
+  font-size: 0.68rem;
+  color: var(--text-muted);
+}
+
+.ops-ring-legend {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  flex: 1 1 160px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 150px;
+}
+
+.ops-ring-legend-btn {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  border: 0;
+  background: transparent;
+  border-radius: 10px;
+  padding: 7px 8px;
+  cursor: pointer;
+  text-align: left;
+  font: inherit;
+  color: inherit;
+  transition: background 0.15s ease;
+}
+
+.ops-ring-legend-btn:hover,
+.ops-ring-legend-btn.is-active {
+  background: #eef1f7;
+}
+
+.ops-ring-swatch {
+  width: 10px;
+  height: 10px;
+  border-radius: 999px;
+  flex: 0 0 auto;
+}
+
+.ops-ring-legend-label {
+  flex: 1 1 auto;
+  font-size: 0.8rem;
+  font-weight: 600;
+}
+
+.ops-ring-legend-value {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 6px;
+  font-size: 0.8rem;
+  font-weight: 700;
+  color: var(--text);
+}
+
+.ops-ring-legend-value em {
+  font-style: normal;
+  font-weight: 600;
+  font-size: 0.7rem;
+  color: var(--text-muted);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ops-ring-orbit {
+    animation: none;
+  }
+}
+
 .dash-ops-grid {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
@@ -2462,9 +2634,18 @@ th.checkbox-col input {
 
 @media (max-width: 900px) {
   .ws-board,
+  .dash-ops-charts,
   .dash-ops-grid,
   .dash-ops-columns {
     grid-template-columns: 1fr;
+  }
+
+  .ops-ring {
+    justify-content: center;
+  }
+
+  .ops-ring-legend {
+    width: 100%;
   }
 }
 

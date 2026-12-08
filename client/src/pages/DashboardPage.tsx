@@ -2,10 +2,21 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link } from 'react-router-dom'
 import { api } from '@/api/client'
+import { OpsRingChart } from '@/components/OpsRingChart'
 import { useAuth } from '@/context/AuthContext'
 import { useToast } from '@/context/ToastContext'
 import { initials } from '@/lib/avatar'
 import { formatDate } from '@/lib/utils'
+
+const PIPELINE_COLORS: Record<string, string> = {
+  Draft: '#94a3b8',
+  Booked: '#0f766e',
+  'In transit': '#1d4ed8',
+  Arrived: '#b45309',
+  Delivered: '#166534',
+}
+
+const VOLUME_COLORS = ['#111827', '#1d4ed8', '#0f766e', '#b45309'] as const
 
 type Notif = {
   _id: string
@@ -391,12 +402,72 @@ export default function DashboardPage() {
     )
   }
 
+  const pipelineSteps = pipeline.length
+    ? pipeline
+    : ['Draft', 'Booked', 'In transit', 'Arrived', 'Delivered'].map((status) => ({
+        status,
+        count: 0,
+      }))
+
+  const pipelineSlices = pipelineSteps.map((step) => ({
+    key: step.status,
+    label: step.status,
+    value: Number(step.count ?? 0),
+    color: PIPELINE_COLORS[step.status] || '#64748b',
+    href: `/shipments?status=${encodeURIComponent(step.status)}`,
+  }))
+
+  const volumeSlices = [
+    {
+      key: 'shipments',
+      label: 'Shipments',
+      value: Number(counts.shipments ?? 0),
+      color: VOLUME_COLORS[0],
+      href: '/shipments',
+    },
+    {
+      key: 'indents',
+      label: 'Indents',
+      value: Number(counts.indents ?? 0),
+      color: VOLUME_COLORS[1],
+      href: '/indents',
+    },
+    {
+      key: 'contracts',
+      label: 'Contracts',
+      value: Number(counts.contracts ?? 0),
+      color: VOLUME_COLORS[2],
+      href: '/sales-contracts',
+    },
+    {
+      key: 'commissions',
+      label: 'Open commissions',
+      value: Number(commissions.openCount ?? commissions.totalRecords ?? 0),
+      color: VOLUME_COLORS[3],
+      href: '/commissions',
+    },
+  ]
+
+  const spaAttentionHref = (href?: string) => {
+    if (!href) return '/'
+    if (href.startsWith('/')) return href
+    if (href.startsWith('quotes')) return '/quotes'
+    if (href.startsWith('invoices')) return '/invoices'
+    if (href.startsWith('indent')) {
+      const q = href.includes('?') ? href.slice(href.indexOf('?')) : ''
+      return `/indents${q}`
+    }
+    if (href.startsWith('shipment')) return '/shipments'
+    if (href.startsWith('sales-contract') || href.startsWith('contract')) return '/sales-contracts'
+    return '/'
+  }
+
   return (
     <>
       <header className="page-header page-header-dash">
         <div>
           <h1>Dashboard</h1>
-          <p className="page-lede">Assign work, then track shipments, indents, and open commissions.</p>
+          <p className="page-lede">Operations first — then assign work across the team.</p>
         </div>
       </header>
 
@@ -485,6 +556,94 @@ export default function DashboardPage() {
               )
             })
           )}
+        </div>
+      </section>
+
+      <section className="dash-ops" aria-label="Operations">
+        <div className="dash-ops-head">
+          <h2>Operations</h2>
+          <p>Live mix of shipments, indents, contracts, and commissions — hover or click a slice</p>
+        </div>
+
+        <div className="dash-ops-charts">
+          <div className="dash-ops-chart-card">
+            <h3>Shipment pipeline</h3>
+            <OpsRingChart
+              title="Shipments"
+              subtitle="By status"
+              slices={pipelineSlices}
+              size={236}
+            />
+          </div>
+          <div className="dash-ops-chart-card">
+            <h3>Operations volume</h3>
+            <OpsRingChart
+              title="Records"
+              subtitle="Across ops"
+              slices={volumeSlices}
+              size={236}
+            />
+          </div>
+        </div>
+
+        <div className="dash-ops-grid">
+          <Link className="dash-ops-card" to="/shipments">
+            <span className="dash-ops-label">Shipments</span>
+            <span className="dash-ops-value">{counts.shipments ?? 0}</span>
+            <span className="dash-ops-meta">
+              {(pipeline.find((p) => p.status === 'In transit')?.count ?? 0) as number} in progress
+            </span>
+          </Link>
+          <Link className="dash-ops-card" to="/indents">
+            <span className="dash-ops-label">Indents</span>
+            <span className="dash-ops-value">{counts.indents ?? 0}</span>
+            <span className="dash-ops-meta">All purchase indents</span>
+          </Link>
+          <Link className="dash-ops-card" to="/sales-contracts">
+            <span className="dash-ops-label">Contracts</span>
+            <span className="dash-ops-value">{counts.contracts ?? 0}</span>
+            <span className="dash-ops-meta">Sales contracts</span>
+          </Link>
+          <Link className="dash-ops-card" to="/commissions">
+            <span className="dash-ops-label">Open commissions</span>
+            <span className="dash-ops-value">
+              {commissions.openCount ?? commissions.totalRecords ?? 0}
+            </span>
+            <span className="dash-ops-meta">{commissions.totalRecords ?? 0} total records</span>
+          </Link>
+        </div>
+
+        <div className="dash-ops-columns">
+          <div className="dash-ops-panel">
+            <h3>Shipment pipeline</h3>
+            <div className="dash-ops-list">
+              {pipelineSteps.map((step) => (
+                <Link
+                  key={step.status}
+                  className="dash-ops-row"
+                  to={`/shipments?status=${encodeURIComponent(step.status)}`}
+                >
+                  <strong>{step.status}</strong>
+                  <span>{step.count ?? 0}</span>
+                </Link>
+              ))}
+            </div>
+          </div>
+          <div className="dash-ops-panel">
+            <h3>Needs attention</h3>
+            <div className="dash-ops-list">
+              {attention.length === 0 ? (
+                <div className="ws-empty">Nothing needs attention</div>
+              ) : (
+                attention.map((a, i) => (
+                  <Link key={i} className="dash-ops-row" to={spaAttentionHref(a.href)}>
+                    <strong>{a.title || 'Item'}</strong>
+                    <span>{a.detail || a.meta || ''}</span>
+                  </Link>
+                ))
+              )}
+            </div>
+          </div>
         </div>
       </section>
 
@@ -692,78 +851,6 @@ export default function DashboardPage() {
                 </div>
               ))
             )}
-          </div>
-        </div>
-      </section>
-
-      <section className="dash-ops" aria-label="Operations">
-        <div className="dash-ops-head">
-          <h2>Operations</h2>
-          <p>Shipments, indents, contracts, and commissions</p>
-        </div>
-        <div className="dash-ops-grid">
-          <Link className="dash-ops-card" to="/shipments">
-            <span className="dash-ops-label">Shipments</span>
-            <span className="dash-ops-value">{counts.shipments ?? 0}</span>
-            <span className="dash-ops-meta">
-              {(pipeline.find((p) => p.status === 'In transit')?.count ?? 0) as number} in progress
-            </span>
-          </Link>
-          <Link className="dash-ops-card" to="/indents">
-            <span className="dash-ops-label">Indents</span>
-            <span className="dash-ops-value">{counts.indents ?? 0}</span>
-            <span className="dash-ops-meta">All purchase indents</span>
-          </Link>
-          <Link className="dash-ops-card" to="/sales-contracts">
-            <span className="dash-ops-label">Contracts</span>
-            <span className="dash-ops-value">{counts.contracts ?? 0}</span>
-            <span className="dash-ops-meta">Sales contracts</span>
-          </Link>
-          <Link className="dash-ops-card" to="/commissions">
-            <span className="dash-ops-label">Open commissions</span>
-            <span className="dash-ops-value">
-              {commissions.openCount ?? commissions.totalRecords ?? 0}
-            </span>
-            <span className="dash-ops-meta">{commissions.totalRecords ?? 0} total records</span>
-          </Link>
-        </div>
-
-        <div className="dash-ops-columns">
-          <div className="dash-ops-panel">
-            <h3>Shipment pipeline</h3>
-            <div className="dash-ops-list">
-              {(pipeline.length
-                ? pipeline
-                : ['Draft', 'Booked', 'In transit', 'Arrived', 'Delivered'].map((status) => ({
-                    status,
-                    count: 0,
-                  }))
-              ).map((step) => (
-                <Link
-                  key={step.status}
-                  className="dash-ops-row"
-                  to={`/shipments?status=${encodeURIComponent(step.status)}`}
-                >
-                  <strong>{step.status}</strong>
-                  <span>{step.count ?? 0}</span>
-                </Link>
-              ))}
-            </div>
-          </div>
-          <div className="dash-ops-panel">
-            <h3>Needs attention</h3>
-            <div className="dash-ops-list">
-              {attention.length === 0 ? (
-                <div className="ws-empty">Nothing needs attention</div>
-              ) : (
-                attention.map((a, i) => (
-                  <Link key={i} className="dash-ops-row" to={a.href || '/'}>
-                    <strong>{a.title || 'Item'}</strong>
-                    <span>{a.detail || a.meta || ''}</span>
-                  </Link>
-                ))
-              )}
-            </div>
           </div>
         </div>
       </section>
