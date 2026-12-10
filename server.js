@@ -19,6 +19,8 @@ const Quotation = require('./models/Quotation');
 const Offer = require('./models/Offer');
 const SalesContract = require('./models/SalesContract');
 const Indent = require('./models/Indent');
+const Broker = require('./models/Broker');
+const { applyDocumentUpdates, normalizeDocList } = require('./lib/entity-documents');
 const Shipment = require('./models/Shipment');
 const Invoice = require('./models/Invoice');
 const Payment = require('./models/Payment');
@@ -100,11 +102,12 @@ app.use(session({
   secret: process.env.SESSION_SECRET || (isProd ? (() => { throw new Error('SESSION_SECRET required in production'); })() : 'dev-only-change-me'),
   resave: false,
   saveUninitialized: false,
+  rolling: true,
   cookie: {
     secure: isProd,           // only send cookies over HTTPS in production
     httpOnly: true,
     sameSite: 'lax',
-    maxAge: 12 * 60 * 60 * 1000, // 12 hours
+    maxAge: 12 * 60 * 60 * 1000, // absolute ceiling; inactivity timeout enforced separately
   },
 }));
 
@@ -415,10 +418,27 @@ app.get('/api/auth/check', async (req, res) => {
       }
     }
   } catch (_) { /* keep session values */ }
+  let sessionTimeoutMinutes = 15;
+  try {
+    const settings = await Settings.getGlobal();
+    const minutes = Number(settings.sessionTimeoutMinutes);
+    if (Number.isFinite(minutes)) sessionTimeoutMinutes = Math.min(120, Math.max(5, minutes));
+  } catch (_) { /* defaults */ }
+  const timeoutMs = sessionTimeoutMinutes * 60 * 1000;
+  const last = Number(req.session.lastActivityAt) || 0;
+  if (last && Date.now() - last > timeoutMs) {
+    return req.session.destroy(() => {
+      res.clearCookie('trib.sid');
+      res.json({ authenticated: false, adminOverride: { active: false }, user: null, code: 'SESSION_TIMEOUT' });
+    });
+  }
+  if (!req.session.lastActivityAt) req.session.lastActivityAt = Date.now();
   res.json({
     authenticated: true,
     adminOverride: override,
     tempAccess,
+    sessionTimeoutMinutes,
+    lastActivityAt: req.session.lastActivityAt || Date.now(),
     user: {
       id: req.session.userId,
       username: req.session.username,
@@ -684,6 +704,7 @@ app.post('/login', loginLimiter, async (req, res) => {
     req.session.avatarUrl = sessionUser.avatarUrl;
     req.session.role = sessionUser.role;
     req.session.permissions = sessionUser.permissions;
+    req.session.lastActivityAt = Date.now();
 
     await logSessionEvent(req, 'LOGIN', null, null);
     res.json({ success: true, message: 'Login successful', redirect: '/' });
@@ -708,6 +729,58 @@ app.post('/logout', (req, res) => {
 app.use('/api', (req, res, next) => {
   if (req.path === '/auth/check') return next();
   requireAuth(req, res, next);
+});
+
+/** Inactivity session timeout (server-enforced). */
+let cachedSessionTimeoutMs = 15 * 60 * 1000;
+let cachedSessionTimeoutAt = 0;
+async function getSessionTimeoutMs() {
+  const now = Date.now();
+  if (now - cachedSessionTimeoutAt < 30_000 && cachedSessionTimeoutMs > 0) return cachedSessionTimeoutMs;
+  try {
+    const settings = await Settings.getGlobal();
+    const minutes = Number(settings.sessionTimeoutMinutes);
+    const clamped = Number.isFinite(minutes) ? Math.min(120, Math.max(5, minutes)) : 15;
+    cachedSessionTimeoutMs = clamped * 60 * 1000;
+    cachedSessionTimeoutAt = now;
+  } catch (_) {
+    cachedSessionTimeoutMs = 15 * 60 * 1000;
+  }
+  return cachedSessionTimeoutMs;
+}
+
+app.use('/api', async (req, res, next) => {
+  if (!req.session?.isAuthenticated) return next();
+  if (req.path === '/auth/check' || req.path === '/session/timeout') return next();
+  try {
+    const timeoutMs = await getSessionTimeoutMs();
+    const last = Number(req.session.lastActivityAt) || 0;
+    if (last && Date.now() - last > timeoutMs) {
+      return req.session.destroy(() => {
+        res.clearCookie('trib.sid');
+        res.status(401).json({ error: 'Session expired due to inactivity', code: 'SESSION_TIMEOUT' });
+      });
+    }
+    req.session.lastActivityAt = Date.now();
+  } catch (_) {
+    /* ignore */
+  }
+  next();
+});
+
+app.get('/api/session/timeout', async (req, res) => {
+  const timeoutMs = await getSessionTimeoutMs();
+  res.json({
+    timeoutMinutes: Math.round(timeoutMs / 60000),
+    timeoutMs,
+    lastActivityAt: req.session?.lastActivityAt || null,
+  });
+});
+
+app.post('/api/session/touch', (req, res) => {
+  if (!req.session?.isAuthenticated) return res.status(401).json({ error: 'Authentication required' });
+  req.session.lastActivityAt = Date.now();
+  res.json({ ok: true, lastActivityAt: req.session.lastActivityAt });
 });
 
 /** Current user profile (admins can edit; others read-only). */
@@ -1141,6 +1214,15 @@ const productFormUpload = upload.fields([
   { name: 'otherDocuments', maxCount: 30 },
 ]);
 const salesContractUpload = upload.any();
+
+app.use(
+  '/api/brokers',
+  require('./routes/brokers')({ upload, uploadsDir }),
+);
+app.use(
+  '/api/letters-of-credit',
+  require('./routes/letters-of-credit')({ upload, uploadsDir }),
+);
 
 app.post('/api/me/avatar', upload.single('avatar'), async (req, res) => {
   try {
@@ -1853,6 +1935,38 @@ app.put('/api/supplier-products/:id', canEdit, upload.fields([{ name: 'productIn
       update.packingImage = renameToProductSupplier(uploadsDir, f2.filename, productName, supplierName, path.extname(f2.originalname));
     }
 
+    // Dated price history — never overwrite prior entries.
+    if (body.supplierPrice !== undefined && body.supplierPrice !== '') {
+      const nextPrice = Number(body.supplierPrice);
+      if (Number.isFinite(nextPrice)) {
+        const currency = body.currency || link.currency || 'USD';
+        const effectiveDate = body.priceDate ? new Date(body.priceDate) : new Date();
+        const prev = Number(link.supplierPrice);
+        const same =
+          Number.isFinite(prev) &&
+          prev === nextPrice &&
+          String(link.currency || 'USD') === String(currency);
+        if (!same) {
+          link.priceHistory = Array.isArray(link.priceHistory) ? link.priceHistory : [];
+          link.priceHistory.push({
+            price: nextPrice,
+            currency,
+            effectiveDate: Number.isFinite(effectiveDate.getTime()) ? effectiveDate : new Date(),
+            note: String(body.priceNote || '').trim(),
+          });
+          link.supplierPrice = nextPrice;
+          link.currency = currency;
+          link.lastUpdated = new Date();
+          Object.assign(link, update);
+          await link.save();
+          const populatedAfterPrice = await SupplierProduct.findById(link._id)
+            .populate('productId')
+            .populate('supplierId');
+          return res.json({ message: '✅ Supplier–Product updated', link: populatedAfterPrice });
+        }
+      }
+    }
+
     const updated = await SupplierProduct.findByIdAndUpdate(req.params.id, { $set: update }, { new: true })
       .populate('productId')
       .populate('supplierId');
@@ -2356,6 +2470,26 @@ app.put('/api/products/:id', canEdit, productFormUpload, async (req, res) => {
   }
 });
 
+app.delete('/api/products/:id/documents/:filename', canDelete, async (req, res) => {
+  try {
+    const product = await Product.findById(req.params.id).select('name otherDocuments');
+    if (!product) return res.status(404).json({ error: 'Product not found' });
+    const target = path.basename(String(req.params.filename || ''));
+    const before = normalizeDocList(product.otherDocuments);
+    if (!target || !before.includes(target)) return res.status(404).json({ error: 'Document not found on this product' });
+    product.otherDocuments = applyDocumentUpdates(before, [], [target], uploadsDir);
+    await product.save();
+    await logSessionEvent(req, 'UPDATE_PRODUCT', 'Product', product._id, {
+      name: product.name,
+      change: `removed document ${target}`,
+    });
+    res.json({ message: '✅ Document removed', product });
+  } catch (err) {
+    console.error('❌ Error removing product document:', err);
+    res.status(500).json({ error: err.message });
+  }
+});
+
 // --- CLIENTS ROUTES (master data only; products derived from Quotations) ---
 
 app.get('/api/clients/field-suggestions', async (req, res) => {
@@ -2669,6 +2803,7 @@ app.get('/api/quotations', async (req, res) => {
 app.post('/api/quotations', canEdit, async (req, res) => {
   try {
     const { productId, clientIds, clientId, supplierProductId, offerId, baseCost, margin, duties, hsCode, finalPrice, price, notes, sendEmail } = req.body;
+    const { importDuty, incomeTax, salesTax } = req.body;
     const finalPriceNum = finalPrice != null ? Number(finalPrice) : (price != null ? Number(price) : null);
     if (!productId || (finalPriceNum === null || finalPriceNum === undefined || isNaN(finalPriceNum))) {
       return res.status(400).json({ error: 'Product and final price are required' });
@@ -2688,12 +2823,26 @@ app.post('/api/quotations', canEdit, async (req, res) => {
 
     const doSendEmail = sendEmail === true || sendEmail === 'true';
     const hsCodeVal = hsCode || product.hsCode;
+    const taxOrProduct = (v, fallback) => {
+      if (v !== undefined && v !== null && v !== '') {
+        const n = Number(v);
+        if (Number.isFinite(n)) return n;
+      }
+      const f = Number(fallback);
+      return fallback != null && Number.isFinite(f) ? f : undefined;
+    };
+    const importDutyVal = taxOrProduct(importDuty, product.importDuty);
+    const incomeTaxVal = taxOrProduct(incomeTax, product.incomeTax);
+    const salesTaxVal = taxOrProduct(salesTax, product.salesTax);
+    const pct = (v) => (v != null ? `${v}%` : 'N/A');
     const emailBodyNoRef = `
       <h2>📄 Quotation</h2>
       <p><strong>Product:</strong> ${product.name}</p>
       <p><strong>HS Code:</strong> ${hsCodeVal || 'N/A'}</p>
       <p><strong>Final Price:</strong> ${finalPriceNum}</p>
-      <p><strong>Duties:</strong> ${duties || 'N/A'}</p>
+      <p><strong>Import duty:</strong> ${pct(importDutyVal)} &nbsp; <strong>Income tax:</strong> ${pct(incomeTaxVal)} &nbsp; <strong>Sales tax:</strong> ${pct(salesTaxVal)}</p>
+      ${duties ? `<p><strong>Duties:</strong> ${duties}</p>` : ''}
+      ${notes ? `<p><strong>Notes:</strong> ${String(notes).replace(/</g, '&lt;')}</p>` : ''}
       <hr/>
       <p>Best Regards,<br>TRI Brothers Dashboard</p>
     `;
@@ -2709,6 +2858,9 @@ app.post('/api/quotations', canEdit, async (req, res) => {
         margin: margin != null && margin !== '' ? Number(margin) : undefined,
         duties: duties || undefined,
         hsCode: hsCodeVal,
+        importDuty: importDutyVal,
+        incomeTax: incomeTaxVal,
+        salesTax: salesTaxVal,
         finalPrice: finalPriceNum,
         notes: notes || undefined,
       });
@@ -2759,6 +2911,12 @@ app.put('/api/quotations/:id', canEdit, async (req, res) => {
     if (margin !== undefined) updateData.margin = margin != null && margin !== '' ? Number(margin) : null;
     if (duties !== undefined) updateData.duties = duties;
     if (hsCode !== undefined) updateData.hsCode = hsCode;
+    for (const key of ['importDuty', 'incomeTax', 'salesTax']) {
+      if (req.body[key] === undefined) continue;
+      const raw = req.body[key];
+      const n = Number(raw);
+      updateData[key] = raw === null || raw === '' || !Number.isFinite(n) ? null : n;
+    }
     const fp = finalPrice != null ? finalPrice : price;
     if (fp !== undefined) updateData.finalPrice = Number(fp);
     if (notes !== undefined) updateData.notes = notes;
@@ -3149,31 +3307,64 @@ app.get('/api/currencies', requirePermission('quotes'), (req, res) => {
   res.json(CURRENCIES);
 });
 
-async function nextIndentNumber() {
+async function nextSequentialNumber(Model, field, prefixLabel, pad = 4) {
   const year = new Date().getFullYear();
-  const prefix = `IND-${year}-`;
-  const last = await Indent.findOne({ indentNumber: { $regex: `^${prefix.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}` } })
-    .sort({ indentNumber: -1 })
-    .select('indentNumber')
+  const prefix = `${prefixLabel}-${year}-`;
+  const last = await Model.findOne({ [field]: { $regex: `^${prefix.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}` } })
+    .sort({ [field]: -1 })
+    .select(field)
     .lean();
   let seq = 1;
-  if (last && last.indentNumber) {
-    const m = String(last.indentNumber).match(/-(\d+)$/);
+  if (last && last[field]) {
+    const m = String(last[field]).match(/-(\d+)$/);
     if (m) seq = parseInt(m[1], 10) + 1;
   }
-  return `${prefix}${String(seq).padStart(4, '0')}`;
+  return `${prefix}${String(seq).padStart(pad, '0')}`;
 }
+
+async function nextIndentNumber() {
+  return nextSequentialNumber(Indent, 'indentNumber', 'IND', 4);
+}
+
+async function nextContractNumber() {
+  return nextSequentialNumber(SalesContract, 'contractNumber', 'SC', 3);
+}
+
+app.get('/api/sales-contracts/next-number', requirePermission('quotes'), async (_req, res) => {
+  try {
+    res.json({ contractNumber: await nextContractNumber() });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.get('/api/indents/next-number', requirePermission('quotes'), async (_req, res) => {
+  try {
+    res.json({ indentNumber: await nextIndentNumber() });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
 
 function sumIndentLineQty(lines) {
   return (lines || []).reduce((s, l) => s + (Number(l.quantity) || 0), 0);
 }
 
-function normalizeIndentLines(rawLines, contractLines) {
+/**
+ * Indent lines are product-focused; the client lives on the indent header.
+ * `line.client` / `line.ntnNumber` are still written (copied from the header) because
+ * shipments, commissions, print and email code read them per line.
+ */
+function normalizeIndentLines(rawLines, contractLines, header = {}) {
   if (!Array.isArray(rawLines) || !rawLines.length) return [];
   const lines = contractLines || [];
+  const headerClient = refId(header.client) || null;
+  const headerNtn = String(header.clientNtnNumber || '').trim();
   return rawLines.map((l) => {
-    const client = l.clientId || l.client;
+    const client = headerClient || l.clientId || l.client;
     const quantity = Number(l.quantity);
+    const sellingPrice = Math.max(0, Number(l.sellingPrice) || 0);
+    const currency = String(l.currency || header.currency || 'USD').trim().toUpperCase();
     let contractLineId = l.contractLineId || l.lineId;
     let product = l.productId || l.product;
     let quantityUnit = l.quantityUnit;
@@ -3202,9 +3393,69 @@ function normalizeIndentLines(rawLines, contractLines) {
       contractLineId: contractLineId || undefined,
       quantity,
       quantityUnit: quantityUnit || 'MT',
-      ntnNumber: String(l.ntnNumber || '').trim(),
+      ntnNumber: headerNtn || String(l.ntnNumber || '').trim(),
+      sellingPrice,
+      currency,
     };
   }).filter((l) => l.client && l.product && l.quantity > 0);
+}
+
+/** Weighted (per-MT) average of line selling prices — keeps legacy header price meaningful. */
+function averageIndentSellingPrice(lines) {
+  let qty = 0;
+  let total = 0;
+  for (const l of lines || []) {
+    const price = Number(l.sellingPrice) || 0;
+    if (price <= 0) continue;
+    const q = Number(l.quantity) || 0;
+    const qtyMt = l.quantityUnit === 'KGS' ? q / 1000 : q;
+    const priceMt = l.quantityUnit === 'KGS' ? price * 1000 : price;
+    qty += qtyMt;
+    total += priceMt * qtyMt;
+  }
+  return qty > 0 ? total / qty : 0;
+}
+
+/** Resolve header client / NTN / broker fields from a create or update body. */
+async function resolveIndentParties(body, existing = null) {
+  const out = {};
+  const firstLineClient = Array.isArray(body.lines)
+    ? (body.lines.find((l) => l && (l.clientId || l.client)) || {})
+    : {};
+  const clientRaw = body.clientId !== undefined || body.client !== undefined
+    ? (body.clientId || body.client || '')
+    : (existing ? undefined : (firstLineClient.clientId || firstLineClient.client || ''));
+  if (clientRaw !== undefined) {
+    const clientId = refId(clientRaw);
+    if (!clientId) return { error: 'Client is required' };
+    const client = await Client.findById(clientId).select('companyName ntnNumber').lean();
+    if (!client) return { error: 'Client not found' };
+    out.client = client._id;
+    out.clientDoc = client;
+  }
+  if (body.clientNtnNumber !== undefined) {
+    out.clientNtnNumber = String(body.clientNtnNumber || '').trim();
+  } else if (out.clientDoc && (!existing || String(existing.client || '') !== String(out.client))) {
+    out.clientNtnNumber = String(out.clientDoc.ntnNumber || '').trim();
+  }
+  if (body.brokerId !== undefined || body.broker !== undefined) {
+    const brokerId = refId(body.brokerId || body.broker || '');
+    if (brokerId) {
+      const broker = await Broker.findById(brokerId).select('_id').lean();
+      if (!broker) return { error: 'Broker not found' };
+      out.broker = broker._id;
+    } else {
+      out.broker = null;
+    }
+  }
+  if (body.brokerCommission !== undefined) {
+    out.brokerCommission = Math.max(0, Number(body.brokerCommission) || 0);
+  }
+  if (body.brokerCommissionCurrency !== undefined) {
+    out.brokerCommissionCurrency = String(body.brokerCommissionCurrency || 'USD').trim().toUpperCase();
+  }
+  delete out.clientDoc;
+  return { parties: out };
 }
 
 app.get('/api/sales-contracts', requirePermission('quotes'), async (req, res) => {
@@ -3443,7 +3694,7 @@ async function enrichIndentWithBalance(doc) {
   return obj;
 }
 
-async function validateIndentAllocation(contractId, lines, excludeIndentId = null) {
+async function validateIndentAllocation(contractId, lines, excludeIndentId = null, header = {}) {
   // Load without populate so product ObjectIds stay intact even if Product was deleted.
   const contract = await SalesContract.findById(contractId);
   if (!contract) return { ok: false, error: 'Sales contract not found' };
@@ -3459,11 +3710,16 @@ async function validateIndentAllocation(contractId, lines, excludeIndentId = nul
     cl.productPopulated = cl.product ? productMap.get(String(cl.product)) || null : null;
   }
 
-  const normalized = normalizeIndentLines(lines, contractLines);
+  const normalized = normalizeIndentLines(lines, contractLines, {
+    ...header,
+    currency: header.currency || contract.priceCurrency,
+  });
   if (!normalized.length) {
     return {
       ok: false,
-      error: 'Add at least one client with quantity (check product line is selected)',
+      error: header.client
+        ? 'Add at least one product line with a quantity'
+        : 'Select a client and add at least one product line with a quantity',
     };
   }
 
@@ -3614,6 +3870,8 @@ app.get('/api/indents', requirePermission('quotes'), async (req, res) => {
   try {
     const items = await Indent.find()
       .populate(indentPopulateSpec())
+      .populate('client', 'companyName ntnNumber email contactPersons')
+      .populate('broker', 'name companyName')
       .populate('lines.client', 'companyName ntnNumber email contactPersons')
       .populate('lines.product', 'name hsCode')
       .sort({ indentDate: -1, createdAt: -1 });
@@ -3629,6 +3887,8 @@ app.get('/api/indents/:id', requirePermission('quotes'), async (req, res) => {
   try {
     const doc = await Indent.findById(req.params.id)
       .populate(indentPopulateSpec())
+      .populate('client', 'companyName ntnNumber email contactPersons')
+      .populate('broker', 'name companyName')
       .populate('lines.client', 'companyName ntnNumber email contactPersons')
       .populate('lines.product', 'name hsCode');
     if (!doc) return res.status(404).json({ error: 'Indent not found' });
@@ -3643,6 +3903,8 @@ app.get('/api/indents/:id/print', requirePermission('quotes'), async (req, res) 
   try {
     const doc = await Indent.findById(req.params.id)
       .populate(indentPopulateSpec())
+      .populate('client', 'companyName ntnNumber')
+      .populate('broker', 'name companyName')
       .populate('lines.client', 'companyName ntnNumber')
       .populate('lines.product', 'name hsCode');
     if (!doc) return res.status(404).json({ error: 'Indent not found' });
@@ -3661,15 +3923,25 @@ app.post('/api/indents', requirePermission('quotes'), canEdit, async (req, res) 
     const contractId = body.salesContractId || body.salesContract;
     if (!contractId) return res.status(400).json({ error: 'Sales contract is required' });
 
-    const check = await validateIndentAllocation(contractId, body.lines);
+    const partyResult = await resolveIndentParties(body);
+    if (partyResult.error) return res.status(400).json({ error: partyResult.error });
+    const parties = partyResult.parties;
+
+    const check = await validateIndentAllocation(contractId, body.lines, null, {
+      client: parties.client,
+      clientNtnNumber: parties.clientNtnNumber,
+    });
     if (!check.ok) return res.status(400).json({ error: check.error });
 
     const indentNumber = String(body.indentNumber || '').trim() || await nextIndentNumber();
     const indentDate = body.indentDate ? new Date(body.indentDate) : new Date();
     if (Number.isNaN(indentDate.getTime())) return res.status(400).json({ error: 'Invalid indent date' });
 
-    const sellingPricePerMt = Math.max(0, Number(body.sellingPricePerMt) || 0);
-    const sellingPriceCurrency = String(body.sellingPriceCurrency || check.contract.priceCurrency || 'USD').trim().toUpperCase();
+    const sellingPricePerMt = Math.max(0, Number(body.sellingPricePerMt) || 0)
+      || averageIndentSellingPrice(check.normalized);
+    const sellingPriceCurrency = String(
+      body.sellingPriceCurrency || check.normalized[0]?.currency || check.contract.priceCurrency || 'USD'
+    ).trim().toUpperCase();
     const commFields = deriveIndentCommissionFields(
       { sellingPricePerMt, sellingPriceCurrency, lines: check.normalized },
       check.contract
@@ -3678,6 +3950,7 @@ app.post('/api/indents', requirePermission('quotes'), canEdit, async (req, res) 
       salesContract: contractId,
       indentNumber,
       indentDate,
+      ...parties,
       lines: check.normalized,
       notes: String(body.notes || '').trim(),
       remarks: String(body.remarks || '').trim(),
@@ -3693,6 +3966,8 @@ app.post('/api/indents', requirePermission('quotes'), canEdit, async (req, res) 
 
     const populated = await Indent.findById(indent._id)
       .populate(indentPopulateSpec())
+      .populate('client', 'companyName ntnNumber')
+      .populate('broker', 'name companyName')
       .populate('lines.client', 'companyName ntnNumber')
       .populate('lines.product', 'name hsCode');
 
@@ -3734,10 +4009,37 @@ app.put('/api/indents/:id', requirePermission('quotes'), canEdit, async (req, re
     if (body.sellingPriceCurrency !== undefined) {
       update.sellingPriceCurrency = String(body.sellingPriceCurrency || 'USD').trim().toUpperCase();
     }
+
+    const partyResult = await resolveIndentParties(body, existing);
+    if (partyResult.error) return res.status(400).json({ error: partyResult.error });
+    Object.assign(update, partyResult.parties);
+    // Legacy indents only stored the client per line — promote it to the header.
+    const legacyLineClient = (existing.lines || []).find((l) => l.client)?.client;
+    const headerClient = update.client || existing.client || legacyLineClient;
+    if (!headerClient) return res.status(400).json({ error: 'Client is required' });
+    if (!existing.client && !update.client) update.client = headerClient;
+    const headerNtn = update.clientNtnNumber !== undefined
+      ? update.clientNtnNumber
+      : (existing.clientNtnNumber || '');
+
     if (body.lines !== undefined) {
-      const check = await validateIndentAllocation(contractId, body.lines, req.params.id);
+      const check = await validateIndentAllocation(contractId, body.lines, req.params.id, {
+        client: headerClient,
+        clientNtnNumber: headerNtn,
+      });
       if (!check.ok) return res.status(400).json({ error: check.error });
       update.lines = check.normalized;
+      if (body.sellingPricePerMt === undefined) {
+        update.sellingPricePerMt = averageIndentSellingPrice(check.normalized);
+      }
+      if (body.sellingPriceCurrency === undefined && check.normalized[0]?.currency) {
+        update.sellingPriceCurrency = check.normalized[0].currency;
+      }
+    } else if (update.client !== undefined || update.clientNtnNumber !== undefined) {
+      update.lines = (existing.lines || []).map((l) => {
+        const line = l.toObject ? l.toObject() : { ...l };
+        return { ...line, client: headerClient, ntnNumber: headerNtn || line.ntnNumber || '' };
+      });
     }
 
     const mergedForComm = {
@@ -3751,6 +4053,8 @@ app.put('/api/indents/:id', requirePermission('quotes'), canEdit, async (req, re
 
     const updated = await Indent.findByIdAndUpdate(req.params.id, { $set: update }, { new: true })
       .populate(indentPopulateSpec())
+      .populate('client', 'companyName ntnNumber')
+      .populate('broker', 'name companyName')
       .populate('lines.client', 'companyName ntnNumber')
       .populate('lines.product', 'name hsCode');
 
@@ -3793,6 +4097,8 @@ app.post('/api/indents/:id/email', requirePermission('quotes'), canEmail, async 
 
     const indent = await Indent.findById(req.params.id)
       .populate(indentPopulateSpec())
+      .populate('client', 'companyName ntnNumber email contactPersons')
+      .populate('broker', 'name companyName')
       .populate('lines.client', 'companyName ntnNumber email contactPersons')
       .populate('lines.product', 'name hsCode');
     if (!indent) return res.status(404).json({ error: 'Indent not found' });
@@ -3915,6 +4221,9 @@ function applyShipmentFields(target, body, contract, files, existing = null) {
     target.freeDays = body.freeDays === '' || body.freeDays == null ? undefined : Number(body.freeDays);
   }
   if (body.notes !== undefined || !existing) target.notes = String(body.notes || existing?.notes || '').trim();
+  if (body.containerNumbers !== undefined || !existing) {
+    target.containerNumbers = String(body.containerNumbers ?? existing?.containerNumbers ?? '').trim();
+  }
   if (body.lines !== undefined) target.lines = parseShipmentLines(body.lines);
 
   const bl = resolveShipmentFile(files, 'blFile');
@@ -3926,6 +4235,116 @@ function applyShipmentFields(target, body, contract, files, existing = null) {
   }
   return target;
 }
+
+function shipQtyToMt(qty, unit) {
+  const q = Number(qty) || 0;
+  return unit === 'KGS' ? q / 1000 : q;
+}
+
+function convertShipQty(qty, fromUnit, toUnit) {
+  const mt = shipQtyToMt(qty, fromUnit);
+  return toUnit === 'KGS' ? mt * 1000 : mt;
+}
+
+/**
+ * Shipped vs remaining per indent line across all shipments (lots) of an indent.
+ * Shipments without per-line quantities only count toward the indent total.
+ */
+async function computeIndentShipmentBalance(indentDoc, excludeShipmentId = null) {
+  const filter = { indent: indentDoc._id };
+  if (excludeShipmentId) filter._id = { $ne: excludeShipmentId };
+  const others = await Shipment.find(filter)
+    .select('shipmentNumber lines shippedQuantity shippedQuantityUnit')
+    .lean();
+  const lineShippedMt = {};
+  let untrackedMt = 0;
+  for (const s of others) {
+    const tracked = (s.lines || []).filter((l) => l.indentLineId && Number(l.quantity) > 0);
+    if (tracked.length) {
+      for (const l of tracked) {
+        const key = String(l.indentLineId);
+        lineShippedMt[key] = (lineShippedMt[key] || 0) + shipQtyToMt(l.quantity, l.quantityUnit);
+      }
+    } else {
+      untrackedMt += shipQtyToMt(s.shippedQuantity, s.shippedQuantityUnit || 'MT');
+    }
+  }
+  const lines = (indentDoc.lines || []).map((l) => {
+    const unit = l.quantityUnit || 'MT';
+    const shippedMt = lineShippedMt[String(l._id)] || 0;
+    const shipped = unit === 'KGS' ? shippedMt * 1000 : shippedMt;
+    const quantity = Number(l.quantity) || 0;
+    return {
+      indentLineId: l._id,
+      product: l.product,
+      client: l.client || indentDoc.client || null,
+      quantity,
+      quantityUnit: unit,
+      shippedQuantity: shipped,
+      remainingQuantity: Math.max(0, quantity - shipped),
+    };
+  });
+  const totalQuantityMt = indentQtyInMt(indentDoc);
+  const shippedQuantityMt = Object.values(lineShippedMt).reduce((a, b) => a + b, 0) + untrackedMt;
+  return {
+    indentId: indentDoc._id,
+    lines,
+    totalQuantityMt,
+    shippedQuantityMt,
+    remainingQuantityMt: Math.max(0, totalQuantityMt - shippedQuantityMt),
+    shipmentCount: others.length,
+  };
+}
+
+async function validateShipmentAgainstIndent(indentDoc, target, excludeShipmentId = null) {
+  const balance = await computeIndentShipmentBalance(indentDoc, excludeShipmentId);
+  const eps = 1e-6;
+  const tracked = (target.lines || []).filter((l) => l.indentLineId && Number(l.quantity) > 0);
+  if (tracked.length) {
+    let thisMt = 0;
+    for (const l of tracked) {
+      const bl = balance.lines.find((x) => String(x.indentLineId) === String(l.indentLineId));
+      if (!bl) return { ok: false, error: 'A shipment line does not belong to the selected indent' };
+      const qty = convertShipQty(l.quantity, l.quantityUnit, bl.quantityUnit);
+      if (qty > bl.remainingQuantity + eps) {
+        const name = (bl.product && bl.product.name) || 'product';
+        return {
+          ok: false,
+          error: `Shipped quantity for ${name} (${+qty.toFixed(3)} ${bl.quantityUnit}) exceeds what is left on the indent (${+bl.remainingQuantity.toFixed(3)} ${bl.quantityUnit})`,
+        };
+      }
+      thisMt += shipQtyToMt(l.quantity, l.quantityUnit);
+    }
+    if (thisMt > balance.remainingQuantityMt + eps) {
+      return {
+        ok: false,
+        error: `Shipment total (${+thisMt.toFixed(3)} MT) exceeds the remaining indent quantity (${+balance.remainingQuantityMt.toFixed(3)} MT)`,
+      };
+    }
+  } else if (Number(target.shippedQuantity) > 0) {
+    const thisMt = shipQtyToMt(target.shippedQuantity, target.shippedQuantityUnit || 'MT');
+    if (thisMt > balance.remainingQuantityMt + eps) {
+      return {
+        ok: false,
+        error: `Shipped quantity (${+thisMt.toFixed(3)} MT) exceeds the remaining indent quantity (${+balance.remainingQuantityMt.toFixed(3)} MT)`,
+      };
+    }
+  }
+  return { ok: true, balance };
+}
+
+app.get('/api/indents/:id/shipment-balance', requirePermission('quotes'), async (req, res) => {
+  try {
+    const indent = await Indent.findById(req.params.id)
+      .populate('lines.product', 'name')
+      .populate('lines.client', 'companyName')
+      .populate('client', 'companyName');
+    if (!indent) return res.status(404).json({ error: 'Indent not found' });
+    res.json(await computeIndentShipmentBalance(indent, req.query.excludeShipment || null));
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
 
 app.get('/api/shipments', requirePermission('quotes'), async (req, res) => {
   try {
@@ -3954,20 +4373,11 @@ app.post('/api/shipments', requirePermission('quotes'), canEdit, salesContractUp
     let indentDoc = null;
 
     if (indentId) {
-      indentDoc = await Indent.findById(indentId).populate(indentPopulateSpec());
+      indentDoc = await Indent.findById(indentId)
+        .populate(indentPopulateSpec())
+        .populate('lines.product', 'name');
       if (!indentDoc) return res.status(404).json({ error: 'Indent not found' });
       salesContract = indentDoc.salesContract?._id || indentDoc.salesContract;
-
-      // One shipment per indent — do not create duplicates from Actions / save prompt.
-      const existingForIndent = await Shipment.findOne({ indent: indentId })
-        .select('_id shipmentNumber')
-        .lean();
-      if (existingForIndent) {
-        return res.status(409).json({
-          error: `A shipment already exists for this indent (${existingForIndent.shipmentNumber || existingForIndent._id}). Open that shipment instead of creating another.`,
-          shipmentId: existingForIndent._id,
-        });
-      }
     }
     if (!salesContract) return res.status(400).json({ error: 'Indent is required' });
     const contract = await SalesContract.findById(salesContract);
@@ -3979,6 +4389,22 @@ app.post('/api/shipments', requirePermission('quotes'), canEdit, salesContractUp
       indent: indentId || undefined,
       shipmentNumber,
     }, body, contract, req.files, null);
+
+    // Multiple shipments (lots) per indent are allowed; the total is capped at the indent quantity.
+    if (indentDoc) {
+      if (body.shippedQuantity === undefined || body.shippedQuantity === '') {
+        const tracked = (payload.lines || []).filter((l) => l.indentLineId && Number(l.quantity) > 0);
+        if (tracked.length) {
+          payload.shippedQuantity = tracked.reduce((s, l) => s + shipQtyToMt(l.quantity, l.quantityUnit), 0);
+        } else {
+          const balance = await computeIndentShipmentBalance(indentDoc);
+          payload.shippedQuantity = balance.remainingQuantityMt;
+        }
+        payload.shippedQuantityUnit = 'MT';
+      }
+      const qtyCheck = await validateShipmentAgainstIndent(indentDoc, payload);
+      if (!qtyCheck.ok) return res.status(400).json({ error: qtyCheck.error });
+    }
 
     const doc = await Shipment.create(payload);
     await logSessionEvent(req, 'CREATE_SHIPMENT', 'Shipment', doc._id, { shipmentNumber: doc.shipmentNumber, status: doc.status });
@@ -4008,6 +4434,13 @@ app.put('/api/shipments/:id', requirePermission('quotes'), canEdit, salesContrac
 
     const contract = await SalesContract.findById(existing.salesContract);
     applyShipmentFields(existing, body, contract, req.files, existing);
+    if (existing.indent && (indentId || body.lines !== undefined || body.shippedQuantity !== undefined)) {
+      const indentDoc = await Indent.findById(existing.indent).populate('lines.product', 'name');
+      if (indentDoc) {
+        const qtyCheck = await validateShipmentAgainstIndent(indentDoc, existing, existing._id);
+        if (!qtyCheck.ok) return res.status(400).json({ error: qtyCheck.error });
+      }
+    }
     await existing.save();
     await logSessionEvent(req, 'UPDATE_SHIPMENT', 'Shipment', existing._id, {
       shipmentNumber: existing.shipmentNumber,
@@ -5073,10 +5506,17 @@ app.put('/api/settings', requireAdmin, async (req, res) => {
       'companyName', 'companyAddress', 'companyPhone', 'companyEmail', 'defaultCurrency', 'usdToPkrRate',
       'defaultMargin', 'defaultImportDuty', 'defaultIncomeTax', 'defaultSalesTax',
       'mailService', 'mailHost', 'mailPort', 'mailUser', 'mailPass', 'mailFrom', 'emailSignature',
+      'sessionTimeoutMinutes',
     ];
     allowed.forEach((key) => {
       if (req.body[key] !== undefined) {
         if (key === 'mailPass' && req.body[key] === '********') return;
+        if (key === 'sessionTimeoutMinutes') {
+          const minutes = Number(req.body[key]);
+          settings[key] = Number.isFinite(minutes) ? Math.min(120, Math.max(5, minutes)) : 15;
+          cachedSessionTimeoutAt = 0;
+          return;
+        }
         settings[key] = req.body[key];
       }
     });
@@ -5093,19 +5533,34 @@ app.get('/api/search', async (req, res) => {
   try {
     const q = (req.query.q || '').trim();
     if (!q || q.length < 2) {
-      return res.json({ products: [], clients: [], suppliers: [], contracts: [], indents: [], shipments: [], invoices: [] });
+      return res.json({
+        products: [],
+        clients: [],
+        suppliers: [],
+        contracts: [],
+        indents: [],
+        shipments: [],
+        invoices: [],
+        brokers: [],
+        lettersOfCredit: [],
+      });
     }
     const regex = new RegExp(q.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i');
-    const [products, clients, suppliers, contracts, indents, shipments, invoices] = await Promise.all([
-      Product.find({ $or: [{ name: regex }, { category: regex }, { hsCode: regex }] }).limit(10).select('name category hsCode'),
-      Client.find({ $or: [{ companyName: regex }, { city: regex }, { country: regex }] }).limit(10).select('companyName city country'),
-      Supplier.find({ $or: [{ companyName: regex }, { city: regex }, { country: regex }] }).limit(10).select('companyName city country'),
-      SalesContract.find({ contractNumber: regex }).limit(8).select('contractNumber'),
-      Indent.find({ indentNumber: regex }).limit(8).select('indentNumber'),
-      Shipment.find({ $or: [{ shipmentNumber: regex }, { blNumber: regex }] }).limit(8).select('shipmentNumber blNumber'),
-      Invoice.find({ invoiceNumber: regex }).limit(8).select('invoiceNumber'),
-    ]);
-    res.json({ products, clients, suppliers, contracts, indents, shipments, invoices });
+    const Broker = require('./models/Broker');
+    const LetterOfCredit = require('./models/LetterOfCredit');
+    const [products, clients, suppliers, contracts, indents, shipments, invoices, brokers, lettersOfCredit] =
+      await Promise.all([
+        Product.find({ $or: [{ name: regex }, { category: regex }, { hsCode: regex }] }).limit(10).select('name category hsCode'),
+        Client.find({ $or: [{ companyName: regex }, { city: regex }, { country: regex }] }).limit(10).select('companyName city country'),
+        Supplier.find({ $or: [{ companyName: regex }, { city: regex }, { country: regex }] }).limit(10).select('companyName city country'),
+        SalesContract.find({ contractNumber: regex }).limit(8).select('contractNumber'),
+        Indent.find({ indentNumber: regex }).limit(8).select('indentNumber'),
+        Shipment.find({ $or: [{ shipmentNumber: regex }, { blNumber: regex }] }).limit(8).select('shipmentNumber blNumber'),
+        Invoice.find({ invoiceNumber: regex }).limit(8).select('invoiceNumber'),
+        Broker.find({ $or: [{ name: regex }, { companyName: regex }] }).limit(8).select('name companyName'),
+        LetterOfCredit.find({ lcNumber: regex }).limit(8).select('lcNumber'),
+      ]);
+    res.json({ products, clients, suppliers, contracts, indents, shipments, invoices, brokers, lettersOfCredit });
   } catch (err) {
     res.status(500).json({ error: err.message });
   }

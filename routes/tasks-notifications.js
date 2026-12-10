@@ -1,5 +1,6 @@
 const express = require('express');
 const Task = require('../models/Task');
+const TaskMessage = require('../models/TaskMessage');
 const Notification = require('../models/Notification');
 const User = require('../models/User');
 const { requirePermission } = require('../middleware/auth');
@@ -300,10 +301,82 @@ router.delete('/tasks/:id', canDelete, async (req, res) => {
   try {
     const task = await Task.findByIdAndDelete(req.params.id);
     if (!task) return res.status(404).json({ error: 'Task not found' });
+    await TaskMessage.deleteMany({ task: task._id });
     res.json({ success: true });
   } catch (err) {
     console.error('❌ delete task:', err);
     res.status(500).json({ error: 'Failed to delete task' });
+  }
+});
+
+function canAccessTaskChat(req, task) {
+  if (isAdmin(req)) return true;
+  if (req.session?.permissions?.canEdit) return true;
+  const uid = String(req.session?.userId || '');
+  if (!uid) return false;
+  if (task.assignee && String(task.assignee) === uid) return true;
+  if (task.createdBy && String(task.createdBy) === uid) return true;
+  return false;
+}
+
+router.get('/tasks/:id/messages', async (req, res) => {
+  try {
+    const task = await Task.findById(req.params.id).select('assignee createdBy');
+    if (!task) return res.status(404).json({ error: 'Task not found' });
+    if (!canAccessTaskChat(req, task)) {
+      return res.status(403).json({ error: 'Not allowed to view this task chat' });
+    }
+    const messages = await TaskMessage.find({ task: task._id })
+      .populate('sender', 'username displayName role')
+      .sort({ createdAt: 1 })
+      .lean();
+    res.json(messages);
+  } catch (err) {
+    console.error('❌ task messages:', err);
+    res.status(500).json({ error: 'Failed to load messages' });
+  }
+});
+
+router.post('/tasks/:id/messages', async (req, res) => {
+  try {
+    const body = String(req.body?.body || '').trim();
+    if (!body) return res.status(400).json({ error: 'Message is required' });
+    const task = await Task.findById(req.params.id);
+    if (!task) return res.status(404).json({ error: 'Task not found' });
+    if (!canAccessTaskChat(req, task)) {
+      return res.status(403).json({ error: 'Not allowed to post in this task chat' });
+    }
+    const msg = await TaskMessage.create({
+      task: task._id,
+      sender: req.session.userId,
+      body,
+    });
+    const populated = await TaskMessage.findById(msg._id)
+      .populate('sender', 'username displayName role')
+      .lean();
+
+    // Notify assignee + creator (except sender)
+    const notifyIds = new Set();
+    if (task.assignee) notifyIds.add(String(task.assignee));
+    if (task.createdBy) notifyIds.add(String(task.createdBy));
+    notifyIds.delete(String(req.session.userId));
+    const actor = req.session.displayName || req.session.username || 'Someone';
+    if (notifyIds.size) {
+      await Notification.insertMany(
+        [...notifyIds].map((userId) => ({
+          userId,
+          title: 'New task message',
+          message: `${actor} on “${task.title}”: ${body.slice(0, 120)}`,
+          type: 'task',
+          href: '/tasks',
+          taskId: task._id,
+        })),
+      );
+    }
+    res.status(201).json(populated);
+  } catch (err) {
+    console.error('❌ post task message:', err);
+    res.status(500).json({ error: 'Failed to send message' });
   }
 });
 

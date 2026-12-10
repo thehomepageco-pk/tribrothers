@@ -10,6 +10,7 @@ import {
   type DraftProductLink,
 } from '@/components/EntityLinkDrafts'
 import { EntityImportPanel } from '@/components/EntityImportPanel'
+import { QuickCreateModal } from '@/components/QuickCreateModal'
 import { RowActionsMenu } from '@/components/RowActionsMenu'
 import { Info } from '@/components/ui/Info'
 import { Modal } from '@/components/ui/Modal'
@@ -890,6 +891,7 @@ function ClientDetail({
   const [products, setProducts] = useState<Product[]>([])
   const [loading, setLoading] = useState(true)
   const [pick, setPick] = useState('')
+  const [quickProduct, setQuickProduct] = useState(false)
   const [notes, setNotes] = useState('')
   const [busy, setBusy] = useState(false)
   const [editLink, setEditLink] = useState<ProductLink | null>(null)
@@ -1151,6 +1153,9 @@ function ClientDetail({
                 .filter((p) => !linkedIds.has(p._id))
                 .map((p) => ({ value: p._id, label: p.name || p._id }))}
             />
+            <button type="button" className="action-btn" onClick={() => setQuickProduct(true)}>
+              + New product
+            </button>
             <input type="text" placeholder="Notes (optional)" value={notes} onChange={(e) => setNotes(e.target.value)} />
             <button type="button" className="btn" disabled={!pick || busy} onClick={() => void addLink()}>
               Link product
@@ -1179,6 +1184,18 @@ function ClientDetail({
             <textarea value={editNotes} onChange={(e) => setEditNotes(e.target.value)} />
           </div>
         </Modal>
+      )}
+
+      {quickProduct && (
+        <QuickCreateModal
+          type="product"
+          onClose={() => setQuickProduct(false)}
+          onCreated={(entity) => {
+            const p = entity as Product
+            setProducts((prev) => [...prev.filter((x) => x._id !== p._id), p])
+            setPick(p._id)
+          }}
+        />
       )}
     </Modal>
   )

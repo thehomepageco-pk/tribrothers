@@ -19,6 +19,8 @@ export const ACCESS_PAGES: AccessPageOption[] = [
   { key: 'sales-contracts', label: 'Sales Contracts', permission: 'quotes', path: '/sales-contracts' },
   { key: 'indents', label: 'Indents', permission: 'quotes', path: '/indents' },
   { key: 'shipments', label: 'Shipments', permission: 'quotes', path: '/shipments' },
+  { key: 'brokers', label: 'Brokers', permission: 'quotes', path: '/brokers' },
+  { key: 'letters-of-credit', label: 'Letters of Credit', permission: 'quotes', path: '/letters-of-credit' },
   { key: 'invoices', label: 'Invoices', permission: 'quotes', path: '/invoices' },
   { key: 'commissions', label: 'Commissions', permission: 'quotes', path: '/commissions' },
   { key: 'reports', label: 'Reports', permission: 'quotes', path: '/reports' },

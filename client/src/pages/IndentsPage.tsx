@@ -3,6 +3,7 @@ import { useNavigate, useSearchParams } from 'react-router-dom'
 import { useUrlSearch } from '@/hooks/useUrlSearch'
 import { useSort } from '@/hooks/useSort'
 import { api } from '@/api/client'
+import { QuickCreateModal, type QuickCreateType, type QuickCreatedEntity } from '@/components/QuickCreateModal'
 import { RowActionsMenu } from '@/components/RowActionsMenu'
 import { SearchableSelect } from '@/components/SearchableSelect'
 import { useAuth } from '@/context/AuthContext'
@@ -15,10 +16,8 @@ import {
   idOf,
   nameOf,
   toDateInput,
-  withDisplayName,
 } from '@/lib/utils'
 import {
-  QUANTITY_UNITS,
   asList,
   errMsg,
   fmtQty,
@@ -58,15 +57,19 @@ type ContractOption = {
 }
 
 type ClientOption = { _id: string; companyName?: string; ntnNumber?: string }
+type BrokerOption = { _id: string; name?: string; companyName?: string }
 
 type IndentLine = {
   _id?: string
+  /** Legacy per-line client (server copies the header client here). */
   client?: unknown
   product?: unknown
   contractLineId?: string
   quantity?: number
   quantityUnit?: string
   ntnNumber?: string
+  sellingPrice?: number
+  currency?: string
 }
 
 type Indent = {
@@ -74,6 +77,11 @@ type Indent = {
   salesContract?: unknown
   indentNumber?: string
   indentDate?: string
+  client?: unknown
+  clientNtnNumber?: string
+  broker?: unknown
+  brokerCommission?: number
+  brokerCommissionCurrency?: string
   notes?: string
   remarks?: string
   lastDateOfShipment?: string
@@ -89,21 +97,24 @@ type LineForm = {
   key: string
   /** Contract line key: contract line `_id`, or `p:<productId>` for legacy contracts. */
   lineKey: string
-  clientId: string
   quantityUnit: string
   quantity: string
-  ntnNumber: string
+  sellingPrice: string
+  currency: string
 }
 
 type FormState = {
   salesContractId: string
   indentNumber: string
   indentDate: string
+  clientId: string
+  clientNtnNumber: string
+  brokerId: string
+  brokerCommission: string
+  brokerCommissionCurrency: string
   lastDateOfShipment: string
   portOfShipment: string
   portOfDischarge: string
-  sellingPricePerMt: string
-  sellingPriceCurrency: string
   remarks: string
   notes: string
 }
@@ -130,15 +141,15 @@ function matchLineKey(lines: ContractLine[], contractLineId?: string, productId?
   return lines.length === 1 ? lineKeyOf(lines[0]) : ''
 }
 
-function blankLine(contractLines: ContractLine[]): LineForm {
+function blankLine(contractLines: ContractLine[], currency = 'USD'): LineForm {
   const only = contractLines.length === 1 ? contractLines[0] : null
   return {
     key: newKey(),
     lineKey: only ? lineKeyOf(only) : '',
-    clientId: '',
     quantityUnit: only?.quantityUnit || 'MT',
     quantity: '',
-    ntnNumber: '',
+    sellingPrice: '',
+    currency,
   }
 }
 
@@ -147,14 +158,39 @@ function blankForm(): FormState {
     salesContractId: '',
     indentNumber: '',
     indentDate: todayInput(),
+    clientId: '',
+    clientNtnNumber: '',
+    brokerId: '',
+    brokerCommission: '',
+    brokerCommissionCurrency: 'USD',
     lastDateOfShipment: '',
     portOfShipment: '',
     portOfDischarge: '',
-    sellingPricePerMt: '',
-    sellingPriceCurrency: 'USD',
     remarks: '',
     notes: '',
   }
+}
+
+function qtyMt(qty: unknown, unit?: string) {
+  const q = toNum(qty)
+  return unit === 'KGS' ? q / 1000 : q
+}
+
+function pricePerMt(price: unknown, unit?: string) {
+  const p = toNum(price)
+  return unit === 'KGS' ? p * 1000 : p
+}
+
+function brokerLabel(b?: BrokerOption | null) {
+  if (!b) return ''
+  const name = b.name || b.companyName || b._id
+  return b.companyName && b.name && b.companyName !== b.name ? `${name} (${b.companyName})` : name
+}
+
+/** Header client, falling back to the legacy per-line client. */
+function indentClientOf(ind: Indent): unknown {
+  if (ind.client) return ind.client
+  return (ind.lines || []).find((l) => l.client)?.client
 }
 
 export default function IndentsPage() {
@@ -168,9 +204,10 @@ export default function IndentsPage() {
   const [indents, setIndents] = useState<Indent[]>([])
   const [contracts, setContracts] = useState<ContractOption[]>([])
   const [clients, setClients] = useState<ClientOption[]>([])
+  const [brokers, setBrokers] = useState<BrokerOption[]>([])
   const [currencies, setCurrencies] = useState<CurrencyOption[]>([{ code: 'USD' }])
-  /** indentId → shipmentId (one shipment per indent) */
-  const [shipmentByIndent, setShipmentByIndent] = useState<Record<string, string>>({})
+  /** indentId → number of shipments (lots) already created */
+  const [shipmentCountByIndent, setShipmentCountByIndent] = useState<Record<string, number>>({})
   const [loading, setLoading] = useState(true)
   const { search, setSearch, highlightId } = useUrlSearch()
   const sort = useSort<'indentDate' | 'indentNumber' | 'contract' | 'supplier'>('indentDate', 'desc')
@@ -182,6 +219,7 @@ export default function IndentsPage() {
   const [form, setForm] = useState<FormState>(blankForm)
   const [lines, setLines] = useState<LineForm[]>([])
   const [saving, setSaving] = useState(false)
+  const [quickCreate, setQuickCreate] = useState<QuickCreateType | null>(null)
   const paramsHandled = useRef(false)
 
   const loadIndents = useCallback(async () => {
@@ -203,23 +241,24 @@ export default function IndentsPage() {
   const loadShipmentLinks = useCallback(async () => {
     try {
       const list = asList<{ _id: string; indent?: unknown }>(await api<unknown>('/api/shipments'))
-      const map: Record<string, string> = {}
+      const map: Record<string, number> = {}
       for (const s of list) {
         const indentId = idOf(s.indent)
-        if (indentId && !map[indentId]) map[indentId] = s._id
+        if (indentId) map[indentId] = (map[indentId] || 0) + 1
       }
-      setShipmentByIndent(map)
+      setShipmentCountByIndent(map)
     } catch {
-      /* non-blocking — Actions still work via shipments page guard */
+      /* non-blocking */
     }
   }, [])
 
   useEffect(() => {
     let cancelled = false
     ;(async () => {
-      const [cl, cur] = await Promise.allSettled([
+      const [cl, cur, br] = await Promise.allSettled([
         api<unknown>('/api/clients'),
         api<unknown>('/api/currencies'),
+        api<unknown>('/api/brokers'),
       ])
       if (cancelled) return
       if (cl.status === 'fulfilled') {
@@ -233,6 +272,7 @@ export default function IndentsPage() {
         const list = asList<CurrencyOption>(cur.value)
         if (list.length) setCurrencies(list)
       }
+      if (br.status === 'fulfilled') setBrokers(asList<BrokerOption>(br.value))
       await Promise.all([loadIndents(), loadContracts(), loadShipmentLinks()])
       if (!cancelled) setLoading(false)
     })()
@@ -275,29 +315,24 @@ export default function IndentsPage() {
     [ownAllocation],
   )
 
-  const indentQtyMt = useMemo(
-    () =>
-      lines.reduce((sum, l) => {
-        const q = toNum(l.quantity)
-        return sum + (l.quantityUnit === 'KGS' ? q / 1000 : q)
-      }, 0),
-    [lines],
-  )
+  const indentQtyMt = useMemo(() => lines.reduce((sum, l) => sum + qtyMt(l.quantity, l.quantityUnit), 0), [lines])
+
+  const marginCurrency = lines.find((l) => l.currency)?.currency || selectedContract?.priceCurrency || 'USD'
 
   const estimatedMargin = useMemo(() => {
     if (!selectedContract) return null
-    const sell = toNum(form.sellingPricePerMt)
-    if (!(sell > 0) || !(indentQtyMt > 0)) return null
     let total = 0
+    let priced = false
     for (const l of lines) {
-      if (!l.lineKey || !(toNum(l.quantity) > 0)) continue
+      if (!l.lineKey || !(toNum(l.quantity) > 0) || !(toNum(l.sellingPrice) > 0)) continue
       const cl = selectedContractLines.find((x) => lineKeyOf(x) === l.lineKey)
-      const buy = toNum(cl?.price)
-      const qtyMt = l.quantityUnit === 'KGS' ? toNum(l.quantity) / 1000 : toNum(l.quantity)
-      total += (sell - buy) * qtyMt
+      const buy = pricePerMt(cl?.price, cl?.quantityUnit)
+      const sell = pricePerMt(l.sellingPrice, l.quantityUnit)
+      total += (sell - buy) * qtyMt(l.quantity, l.quantityUnit)
+      priced = true
     }
-    return Math.max(0, total)
-  }, [selectedContract, selectedContractLines, form.sellingPricePerMt, lines, indentQtyMt])
+    return priced ? Math.max(0, total) : null
+  }, [selectedContract, selectedContractLines, lines])
 
   const remainingAfterSave = useMemo(() => {
     if (!selectedContract) return null
@@ -336,13 +371,23 @@ export default function IndentsPage() {
           salesContractId: contractId,
           portOfShipment: base.portOfShipment || c?.portOfShipment || '',
           portOfDischarge: base.portOfDischarge || c?.portOfDischarge || '',
-          sellingPriceCurrency: c?.priceCurrency || base.sellingPriceCurrency || 'USD',
         },
-        lines: [blankLine(cls)],
+        lines: [blankLine(cls, c?.priceCurrency || 'USD')],
       }
     },
     [contractById],
   )
+
+  const prefillIndentNumber = useCallback(() => {
+    api<{ indentNumber?: string }>('/api/indents/next-number')
+      .then((res) => {
+        const next = res?.indentNumber
+        if (next) setForm((f) => (f.indentNumber.trim() ? f : { ...f, indentNumber: next }))
+      })
+      .catch(() => {
+        /* server still auto-generates when blank */
+      })
+  }, [])
 
   const openNew = useCallback(
     (contractId?: string) => {
@@ -356,35 +401,45 @@ export default function IndentsPage() {
         setLines([])
       }
       setModalOpen(true)
+      prefillIndentNumber()
     },
-    [applyContract, contractById],
+    [applyContract, contractById, prefillIndentNumber],
   )
 
   const openEdit = (ind: Indent) => {
     const contractId = idOf(ind.salesContract)
     const cls = contractLinesOf(contractById.get(contractId))
+    const client = indentClientOf(ind)
+    const legacyNtn = (ind.lines || []).find((l) => l.ntnNumber)?.ntnNumber || ''
     setEditing(ind)
     setForm({
       salesContractId: contractId,
       indentNumber: ind.indentNumber || '',
       indentDate: toDateInput(ind.indentDate) || todayInput(),
+      clientId: idOf(client),
+      clientNtnNumber: ind.clientNtnNumber || legacyNtn,
+      brokerId: idOf(ind.broker),
+      brokerCommission: ind.brokerCommission ? String(ind.brokerCommission) : '',
+      brokerCommissionCurrency: ind.brokerCommissionCurrency || 'USD',
       lastDateOfShipment: toDateInput(ind.lastDateOfShipment),
       portOfShipment: ind.portOfShipment || '',
       portOfDischarge: ind.portOfDischarge || '',
-      sellingPricePerMt: ind.sellingPricePerMt != null ? String(ind.sellingPricePerMt) : '',
-      sellingPriceCurrency: ind.sellingPriceCurrency || 'USD',
       remarks: ind.remarks || '',
       notes: ind.notes || '',
     })
-    const mapped = (ind.lines || []).map((l) => ({
-      key: newKey(),
-      lineKey: matchLineKey(cls, l.contractLineId, idOf(l.product)),
-      clientId: idOf(l.client),
-      quantityUnit: l.quantityUnit || 'MT',
-      quantity: l.quantity != null ? String(l.quantity) : '',
-      ntnNumber: l.ntnNumber || '',
-    }))
-    setLines(mapped.length ? mapped : [blankLine(cls)])
+    const headerPrice = toNum(ind.sellingPricePerMt)
+    const mapped = (ind.lines || []).map((l) => {
+      const price = toNum(l.sellingPrice) > 0 ? toNum(l.sellingPrice) : headerPrice
+      return {
+        key: newKey(),
+        lineKey: matchLineKey(cls, l.contractLineId, idOf(l.product)),
+        quantityUnit: l.quantityUnit || 'MT',
+        quantity: l.quantity != null ? String(l.quantity) : '',
+        sellingPrice: price > 0 ? String(price) : '',
+        currency: l.currency || ind.sellingPriceCurrency || 'USD',
+      }
+    })
+    setLines(mapped.length ? mapped : [blankLine(cls, ind.sellingPriceCurrency || 'USD')])
     setModalOpen(true)
   }
 
@@ -422,6 +477,27 @@ export default function IndentsPage() {
     setLines(next.lines)
   }
 
+  const onClientChange = (clientId: string) => {
+    const client = clients.find((c) => c._id === clientId)
+    setForm((f) => ({ ...f, clientId, clientNtnNumber: client?.ntnNumber || '' }))
+  }
+
+  const onQuickCreated = (type: QuickCreateType, entity: QuickCreatedEntity) => {
+    if (type === 'client') {
+      const c = entity as ClientOption
+      setClients((prev) =>
+        [...prev.filter((x) => x._id !== c._id), c].sort((a, b) =>
+          (a.companyName || '').localeCompare(b.companyName || ''),
+        ),
+      )
+      setForm((f) => ({ ...f, clientId: c._id, clientNtnNumber: c.ntnNumber || f.clientNtnNumber }))
+    } else if (type === 'broker') {
+      const b = entity as BrokerOption
+      setBrokers((prev) => [...prev.filter((x) => x._id !== b._id), b])
+      setForm((f) => ({ ...f, brokerId: b._id }))
+    }
+  }
+
   const updateLine = (key: string, patch: Partial<LineForm>) =>
     setLines((prev) => prev.map((l) => (l.key === key ? { ...l, ...patch } : l)))
 
@@ -430,22 +506,22 @@ export default function IndentsPage() {
     updateLine(key, { lineKey, quantityUnit: cl?.quantityUnit || 'MT' })
   }
 
-  const onLineClientChange = (key: string, clientId: string) => {
-    const client = clients.find((c) => c._id === clientId)
-    updateLine(key, { clientId, ...(client?.ntnNumber ? { ntnNumber: client.ntnNumber } : {}) })
-  }
-
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault()
     if (saving) return
     if (!form.salesContractId) return toast('Select a sales contract.', 'error')
     if (!form.indentDate) return toast('Indent date is required.', 'error')
-    if (form.sellingPricePerMt === '' || toNum(form.sellingPricePerMt) < 0) {
-      return toast('Selling price per MT is required.', 'error')
-    }
-    if (!lines.length) return toast('Add at least one client line.', 'error')
-    if (lines.some((l) => !l.lineKey || !l.clientId || !(toNum(l.quantity) > 0))) {
-      return toast('Each line needs a product, a client and a quantity.', 'error')
+    if (!form.clientId) return toast('Select the client for this indent.', 'error')
+    if (!lines.length) return toast('Add at least one product line.', 'error')
+    for (let i = 0; i < lines.length; i++) {
+      const l = lines[i]
+      const label = lines.length > 1 ? `Product line ${i + 1}` : 'Product line'
+      if (!l.lineKey) return toast(`${label}: select a product from the contract.`, 'error')
+      if (!(toNum(l.quantity) > 0)) return toast(`${label}: enter a quantity greater than 0.`, 'error')
+      if (l.sellingPrice === '' || toNum(l.sellingPrice) < 0) {
+        return toast(`${label}: enter a selling price.`, 'error')
+      }
+      if (!l.currency.trim()) return toast(`${label}: select a currency.`, 'error')
     }
     const overIdx = selectedContractLines.findIndex(
       (cl) => (usage[lineKeyOf(cl)] || 0) > availableFor(cl) + 0.0001,
@@ -457,34 +533,40 @@ export default function IndentsPage() {
         'error',
       )
     }
+    if (form.brokerCommission !== '' && toNum(form.brokerCommission) < 0) {
+      return toast('Broker commission cannot be negative.', 'error')
+    }
 
     const mappedLines = lines.map((l) => {
       const cl = selectedContractLines.find((x) => lineKeyOf(x) === l.lineKey)
       const productId = cl ? idOf(cl.product) : ''
       return {
-        clientId: l.clientId,
         productId: productId || undefined,
         contractLineId: cl?._id ? String(cl._id) : undefined,
         quantityUnit: l.quantityUnit,
         quantity: Number(l.quantity),
-        ntnNumber: l.ntnNumber.trim() || undefined,
+        sellingPrice: toNum(l.sellingPrice),
+        currency: l.currency.trim().toUpperCase(),
       }
     })
     if (mappedLines.some((l) => !l.productId && !l.contractLineId)) {
-      return toast('Each allocation needs a valid product line from the contract.', 'error')
+      return toast('Each line needs a valid product line from the contract.', 'error')
     }
 
     const payload = {
       salesContractId: form.salesContractId,
       indentNumber: form.indentNumber.trim() || undefined,
       indentDate: form.indentDate,
+      clientId: form.clientId,
+      clientNtnNumber: form.clientNtnNumber.trim(),
+      brokerId: form.brokerId || null,
+      brokerCommission: form.brokerId ? toNum(form.brokerCommission) : 0,
+      brokerCommissionCurrency: form.brokerCommissionCurrency.trim().toUpperCase() || 'USD',
       notes: form.notes.trim(),
       remarks: form.remarks.trim(),
       lastDateOfShipment: form.lastDateOfShipment,
       portOfShipment: form.portOfShipment.trim(),
       portOfDischarge: form.portOfDischarge.trim(),
-      sellingPricePerMt: Number(form.sellingPricePerMt),
-      sellingPriceCurrency: form.sellingPriceCurrency.trim(),
       lines: mappedLines,
     }
 
@@ -499,11 +581,8 @@ export default function IndentsPage() {
       setModalOpen(false)
       setEditing(null)
       await Promise.all([loadIndents(), loadContracts(), loadShipmentLinks()])
-      if (!editing && savedId) {
-        const existingShipment = shipmentByIndent[savedId]
-        if (existingShipment) {
-          /* already linked — don't prompt to create another */
-        } else if (window.confirm('Create a shipment for this indent?')) {
+      if (!editing && savedId && !shipmentCountByIndent[savedId]) {
+        if (window.confirm('Create a shipment for this indent?')) {
           navigate(`/shipments?indent=${encodeURIComponent(savedId)}&new=1`)
         }
       }
@@ -546,6 +625,13 @@ export default function IndentsPage() {
     ? `Commission from supplier: ${sc.supplierCommissionPerMt} / MT`
     : ''
 
+  const currencyCodes = useMemo(() => {
+    const codes = new Set(currencies.map((c) => c.code))
+    for (const l of lines) if (l.currency) codes.add(l.currency)
+    if (form.brokerCommissionCurrency) codes.add(form.brokerCommissionCurrency)
+    return [...codes]
+  }, [currencies, lines, form.brokerCommissionCurrency])
+
   const contractOptions = useMemo(() => {
     const map = new Map<string, string>()
     for (const i of indents) {
@@ -578,7 +664,9 @@ export default function IndentsPage() {
         i.indentNumber,
         nameOf(i.salesContract, ['contractNumber']),
         nameOf(supplier, ['companyName']),
-        ...(i.lines || []).flatMap((l) => [nameOf(l.client, ['companyName']), nameOf(l.product, ['name'])]),
+        nameOf(indentClientOf(i), ['companyName']),
+        nameOf(i.broker, ['name', 'companyName']),
+        ...(i.lines || []).map((l) => nameOf(l.product, ['name'])),
       ]
         .filter(Boolean)
         .join(' ')
@@ -619,7 +707,7 @@ export default function IndentsPage() {
             <input
               type="search"
               id="indSearchInput"
-              placeholder="Indent #, contract, client…"
+              placeholder="Indent #, contract, client, broker…"
               value={search}
               onChange={(e) => setSearch(e.target.value)}
             />
@@ -690,9 +778,30 @@ export default function IndentsPage() {
         <h2 style={{ marginBottom: 12 }} id="indFormTitle">
           {editing ? 'Edit indent' : 'Create indent'}
         </h2>
-        <form id="indentForm" onSubmit={handleSubmit}>
+        <form id="indentForm" noValidate onSubmit={handleSubmit}>
+          {/* 1) Indent number + sales contract */}
           <div className="ind-form-row">
-            <div style={{ gridColumn: '1 / -1' }}>
+            <div>
+              <label htmlFor="indNumber">Indent number</label>
+              <input
+                type="text"
+                id="indNumber"
+                placeholder="Auto-generated if blank"
+                value={form.indentNumber}
+                onChange={(e) => setField('indentNumber', e.target.value)}
+              />
+            </div>
+            <div>
+              <label htmlFor="indDate">Indent date *</label>
+              <input
+                type="date"
+                id="indDate"
+                required
+                value={form.indentDate}
+                onChange={(e) => setField('indentDate', e.target.value)}
+              />
+            </div>
+            <div>
               <label htmlFor="indSalesContract">Sales contract *</label>
               <SearchableSelect
                 id="indSalesContract"
@@ -744,8 +853,44 @@ export default function IndentsPage() {
             </dl>
           </div>
 
+          {/* 2) One client per indent */}
+          <h3 className="product-form-section-title">Client</h3>
+          <div className="ind-form-row">
+            <div style={{ gridColumn: 'span 2' }}>
+              <label htmlFor="indClient">Client *</label>
+              <div className="select-with-new">
+                <SearchableSelect
+                  id="indClient"
+                  required
+                  placeholder="Select client…"
+                  searchPlaceholder="Search clients…"
+                  value={form.clientId}
+                  onChange={onClientChange}
+                  options={clients.map((c) => ({ value: c._id, label: c.companyName || c._id }))}
+                />
+                {canEdit ? (
+                  <button type="button" className="action-btn" onClick={() => setQuickCreate('client')}>
+                    + New client
+                  </button>
+                ) : null}
+              </div>
+            </div>
+            <div>
+              <label htmlFor="indClientNtn">NTN #</label>
+              <input
+                type="text"
+                id="indClientNtn"
+                placeholder={form.clientId ? 'Not on client record — enter manually' : 'Auto-filled from client'}
+                value={form.clientNtnNumber}
+                onChange={(e) => setField('clientNtnNumber', e.target.value)}
+              />
+            </div>
+          </div>
+
+          {/* 3) Product lines */}
+          <h3 className="product-form-section-title">Products</h3>
           <div className={`ind-product-lines${selectedContract ? ' visible' : ''}`} id="indProductLinesBox">
-            <strong>Product lines (remaining qty)</strong>
+            <strong>Contract product lines (remaining qty)</strong>
             <ul id="indProductLinesList">
               {selectedContractLines.map((cl, i) => (
                 <li key={lineKeyOf(cl) + i}>
@@ -755,54 +900,179 @@ export default function IndentsPage() {
               ))}
             </ul>
           </div>
+          <p className="form-hint">
+            Choose products from the selected contract. Each product&apos;s quantity cannot exceed its remaining
+            quantity on the contract.
+          </p>
 
+          <div className="ind-lines-wrap">
+            <table className="ind-lines-table">
+              <thead>
+                <tr>
+                  <th>Product *</th>
+                  <th>Quantity *</th>
+                  <th>Selling price *</th>
+                  <th>Currency *</th>
+                  <th></th>
+                </tr>
+              </thead>
+              <tbody id="indLinesBody">
+                {lines.length === 0 ? (
+                  <tr>
+                    <td colSpan={5} className="form-hint">
+                      Select a sales contract to add product lines.
+                    </td>
+                  </tr>
+                ) : (
+                  lines.map((l) => (
+                    <tr key={l.key}>
+                      <td>
+                        <SearchableSelect
+                          required
+                          disabled={!selectedContract}
+                          placeholder="Select product…"
+                          searchPlaceholder="Search product lines…"
+                          value={l.lineKey}
+                          onChange={(lineKey) => onLineProductChange(l.key, lineKey)}
+                          options={selectedContractLines.map((cl, i) => ({
+                            value: lineKeyOf(cl),
+                            label: productLineOptionLabel(cl, i),
+                          }))}
+                        />
+                      </td>
+                      <td>
+                        <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
+                          <input
+                            type="number"
+                            min="0.001"
+                            step="any"
+                            required
+                            value={l.quantity}
+                            onChange={(e) => updateLine(l.key, { quantity: e.target.value })}
+                          />
+                          <span className="form-hint" style={{ margin: 0 }}>
+                            {l.quantityUnit}
+                          </span>
+                        </div>
+                      </td>
+                      <td>
+                        <input
+                          type="number"
+                          min="0"
+                          step="any"
+                          required
+                          placeholder={`per ${l.quantityUnit}`}
+                          value={l.sellingPrice}
+                          onChange={(e) => updateLine(l.key, { sellingPrice: e.target.value })}
+                        />
+                      </td>
+                      <td>
+                        <select value={l.currency} onChange={(e) => updateLine(l.key, { currency: e.target.value })}>
+                          {currencyCodes.map((code) => (
+                            <option key={code} value={code}>
+                              {code}
+                            </option>
+                          ))}
+                        </select>
+                      </td>
+                      <td>
+                        <button
+                          type="button"
+                          className="action-btn"
+                          disabled={lines.length <= 1}
+                          onClick={() => setLines((p) => p.filter((x) => x.key !== l.key))}
+                        >
+                          Remove
+                        </button>
+                      </td>
+                    </tr>
+                  ))
+                )}
+              </tbody>
+            </table>
+          </div>
+          <button
+            type="button"
+            className="action-btn"
+            id="indAddLineBtn"
+            disabled={!selectedContract}
+            onClick={() =>
+              setLines((p) => [
+                ...p,
+                blankLine(selectedContractLines, p[p.length - 1]?.currency || selectedContract?.priceCurrency || 'USD'),
+              ])
+            }
+          >
+            + Add product
+          </button>
+          <p className={qtySummaryClass} id="indQtySummary">
+            This indent: {fmtQty(indentQtyMt)} MT — Remaining after save:{' '}
+            {remainingAfterSave != null ? fmtQty(remainingAfterSave) : '—'}
+          </p>
+          <p className="ind-qty-summary" id="indCommissionSummary">
+            Estimated margin from client:{' '}
+            {estimatedMargin != null ? formatMoney(estimatedMargin, marginCurrency) : '—'}
+          </p>
+          <p className="form-hint" id="indSupplierCommissionHint" style={{ marginTop: 4 }}>
+            {supplierCommissionHint}
+          </p>
+
+          {/* 4) Broker */}
+          <h3 className="product-form-section-title">Broker</h3>
           <div className="ind-form-row">
             <div>
-              <label htmlFor="indNumber">Indent number</label>
+              <label htmlFor="indBroker">Broker</label>
+              <div className="select-with-new">
+                <SearchableSelect
+                  id="indBroker"
+                  placeholder="No broker"
+                  searchPlaceholder="Search brokers…"
+                  value={form.brokerId}
+                  onChange={(brokerId) => setField('brokerId', brokerId)}
+                  options={[
+                    { value: '', label: 'No broker' },
+                    ...brokers.map((b) => ({ value: b._id, label: brokerLabel(b) })),
+                  ]}
+                />
+                {canEdit ? (
+                  <button type="button" className="action-btn" onClick={() => setQuickCreate('broker')}>
+                    + New broker
+                  </button>
+                ) : null}
+              </div>
+            </div>
+            <div>
+              <label htmlFor="indBrokerCommission">Broker commission</label>
               <input
-                type="text"
-                id="indNumber"
-                placeholder="Auto-generated if blank"
-                value={form.indentNumber}
-                onChange={(e) => setField('indentNumber', e.target.value)}
+                type="number"
+                id="indBrokerCommission"
+                min={0}
+                step="any"
+                disabled={!form.brokerId}
+                placeholder={form.brokerId ? 'Amount' : 'Select a broker first'}
+                value={form.brokerCommission}
+                onChange={(e) => setField('brokerCommission', e.target.value)}
               />
             </div>
             <div>
-              <label htmlFor="indDate">Indent date *</label>
-              <input
-                type="date"
-                id="indDate"
-                required
-                value={form.indentDate}
-                onChange={(e) => setField('indentDate', e.target.value)}
-              />
+              <label htmlFor="indBrokerCommissionCurrency">Commission currency</label>
+              <select
+                id="indBrokerCommissionCurrency"
+                disabled={!form.brokerId}
+                value={form.brokerCommissionCurrency}
+                onChange={(e) => setField('brokerCommissionCurrency', e.target.value)}
+              >
+                {currencyCodes.map((code) => (
+                  <option key={code} value={code}>
+                    {code}
+                  </option>
+                ))}
+              </select>
             </div>
           </div>
 
+          <h3 className="product-form-section-title">Shipment details</h3>
           <div className="ind-form-row">
-            <div>
-              <label htmlFor="indSellingPrice">Selling price per MT *</label>
-              <input
-                type="number"
-                id="indSellingPrice"
-                min={0}
-                step="any"
-                required
-                placeholder="Client selling price"
-                value={form.sellingPricePerMt}
-                onChange={(e) => setField('sellingPricePerMt', e.target.value)}
-              />
-            </div>
-            <div>
-              <label htmlFor="indSellingPriceCurrency">Currency</label>
-              <input
-                type="text"
-                id="indSellingPriceCurrency"
-                placeholder="USD"
-                value={form.sellingPriceCurrency}
-                onChange={(e) => setField('sellingPriceCurrency', e.target.value)}
-              />
-            </div>
             <div>
               <label htmlFor="indLastDateOfShipment">Last date of shipment</label>
               <input
@@ -812,8 +1082,6 @@ export default function IndentsPage() {
                 onChange={(e) => setField('lastDateOfShipment', e.target.value)}
               />
             </div>
-          </div>
-          <div className="ind-form-row">
             <div>
               <label htmlFor="indPortOfShipment">Port of shipment</label>
               <input
@@ -835,107 +1103,6 @@ export default function IndentsPage() {
               />
             </div>
           </div>
-          <p className="ind-qty-summary" id="indCommissionSummary">
-            Estimated commission from client:{' '}
-            {estimatedMargin != null
-              ? formatMoney(estimatedMargin, form.sellingPriceCurrency || 'USD')
-              : '—'}
-          </p>
-          <p className="form-hint" id="indSupplierCommissionHint" style={{ marginTop: 4 }}>
-            {supplierCommissionHint}
-          </p>
-
-          <h3 className="product-form-section-title">Client allocations</h3>
-          <p className="form-hint">
-            Choose product line, client, and quantity. Each line cannot exceed that product&apos;s remaining
-            quantity on the contract.
-          </p>
-
-          <div className="ind-lines-wrap">
-            <table className="ind-lines-table">
-              <thead>
-                <tr>
-                  <th>Product line *</th>
-                  <th>Client *</th>
-                  <th>Quantity *</th>
-                  <th>NTN #</th>
-                  <th></th>
-                </tr>
-              </thead>
-              <tbody id="indLinesBody">
-                {lines.map((l) => (
-                  <tr key={l.key}>
-                    <td>
-                      <SearchableSelect
-                        required
-                        disabled={!selectedContract}
-                        placeholder="Select product…"
-                        searchPlaceholder="Search product lines…"
-                        value={l.lineKey}
-                        onChange={(lineKey) => onLineProductChange(l.key, lineKey)}
-                        options={selectedContractLines.map((cl, i) => ({
-                          value: lineKeyOf(cl),
-                          label: productLineOptionLabel(cl, i),
-                        }))}
-                      />
-                    </td>
-                    <td>
-                      <SearchableSelect
-                        required
-                        placeholder="Select client…"
-                        searchPlaceholder="Search clients…"
-                        value={l.clientId}
-                        onChange={(clientId) => onLineClientChange(l.key, clientId)}
-                        options={clients.map((c) => ({
-                          value: c._id,
-                          label: c.companyName || c._id,
-                        }))}
-                      />
-                    </td>
-                    <td>
-                      <input
-                        type="number"
-                        min="0.001"
-                        step="any"
-                        required
-                        value={l.quantity}
-                        onChange={(e) => updateLine(l.key, { quantity: e.target.value })}
-                      />
-                    </td>
-                    <td>
-                      <input
-                        type="text"
-                        value={l.ntnNumber}
-                        onChange={(e) => updateLine(l.key, { ntnNumber: e.target.value })}
-                      />
-                    </td>
-                    <td>
-                      <button
-                        type="button"
-                        className="action-btn"
-                        onClick={() => setLines((p) => p.filter((x) => x.key !== l.key))}
-                      >
-                        Remove
-                      </button>
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-          <button
-            type="button"
-            className="action-btn"
-            id="indAddLineBtn"
-            disabled={!selectedContract}
-            onClick={() => setLines((p) => [...p, blankLine(selectedContractLines)])}
-          >
-            + Add client
-          </button>
-          <p className={qtySummaryClass} id="indQtySummary">
-            This indent: {fmtQty(indentQtyMt)} MT — Remaining after save:{' '}
-            {remainingAfterSave != null ? fmtQty(remainingAfterSave) : '—'}
-          </p>
 
           <label htmlFor="indRemarks">Remarks</label>
           <textarea
@@ -962,6 +1129,14 @@ export default function IndentsPage() {
         </form>
       </div>
 
+      {quickCreate ? (
+        <QuickCreateModal
+          type={quickCreate}
+          onClose={() => setQuickCreate(null)}
+          onCreated={(entity) => onQuickCreated(quickCreate, entity)}
+        />
+      ) : null}
+
       <div className="table-wrap">
         <table>
           <thead>
@@ -969,9 +1144,10 @@ export default function IndentsPage() {
               <th>Indent #</th>
               <th>Date</th>
               <th>Contract</th>
-              <th>Product</th>
-              <th>Clients / Qty</th>
+              <th>Client</th>
+              <th>Products / Qty</th>
               <th>Indent qty</th>
+              <th>Broker</th>
               <th>Margin</th>
               <th>Contract remaining</th>
               <th>Actions</th>
@@ -980,58 +1156,72 @@ export default function IndentsPage() {
           <tbody id="indTableBody">
             {loading ? (
               <tr>
-                <td colSpan={9}>Loading…</td>
+                <td colSpan={10}>Loading…</td>
               </tr>
             ) : filtered.length === 0 ? (
               <tr>
-                <td colSpan={9}>{indents.length ? 'No indents match your search.' : 'No indents yet.'}</td>
+                <td colSpan={10}>{indents.length ? 'No indents match your search.' : 'No indents yet.'}</td>
               </tr>
             ) : (
               filtered.map((ind) => {
                 const cur = ind.sellingPriceCurrency || 'USD'
-                const qty = (ind.lines || []).reduce(
-                  (s, l) => s + (l.quantityUnit === 'KGS' ? toNum(l.quantity) / 1000 : toNum(l.quantity)),
-                  0,
-                )
-                const products = [
-                  ...new Set((ind.lines || []).map((l) => nameOf(l.product, ['name'])).filter((n) => n !== '—')),
-                ].join(', ')
+                const qty = (ind.lines || []).reduce((s, l) => s + qtyMt(l.quantity, l.quantityUnit), 0)
                 const contractId = idOf(ind.salesContract)
                 const rem = contractById.get(contractId)?.remainingQuantity
+                const client = indentClientOf(ind)
+                const ntn = ind.clientNtnNumber || (ind.lines || []).find((l) => l.ntnNumber)?.ntnNumber
+                const brokerName = ind.broker ? nameOf(ind.broker, ['name', 'companyName']) : ''
+                const shipCount = shipmentCountByIndent[ind._id] || 0
                 return (
                   <tr key={ind._id} className={highlightId === ind._id ? 'row-highlight' : undefined}>
                     <td>{ind.indentNumber || '—'}</td>
                     <td>{formatDate(ind.indentDate)}</td>
                     <td>{nameOf(ind.salesContract, ['contractNumber'])}</td>
-                    <td>{products || '—'}</td>
                     <td>
-                      {(ind.lines || []).map((l, i) => (
-                        <div key={l._id || i}>
-                          {withDisplayName(
-                            nameOf(l.client, ['companyName']),
-                            `${fmtQty(l.quantity)} ${l.quantityUnit || 'MT'}`,
-                            ': ',
-                          )}
-                        </div>
-                      ))}
+                      {nameOf(client, ['companyName'])}
+                      {ntn ? <div style={{ color: 'var(--text-muted)', fontSize: 12 }}>NTN {ntn}</div> : null}
+                    </td>
+                    <td>
+                      {(ind.lines || []).map((l, i) => {
+                        const price = toNum(l.sellingPrice) > 0 ? toNum(l.sellingPrice) : toNum(ind.sellingPricePerMt)
+                        return (
+                          <div key={l._id || i}>
+                            {nameOf(l.product, ['name'])}: {fmtQty(l.quantity)} {l.quantityUnit || 'MT'}
+                            {price > 0 ? (
+                              <span style={{ color: 'var(--text-muted)' }}>
+                                {' '}
+                                @ {formatMoney(price, l.currency || cur)}
+                              </span>
+                            ) : null}
+                          </div>
+                        )
+                      })}
                     </td>
                     <td>{fmtQty(qty)} MT</td>
+                    <td>
+                      {hasDisplayName(brokerName) ? brokerName : '—'}
+                      {hasDisplayName(brokerName) && toNum(ind.brokerCommission) > 0 ? (
+                        <div style={{ color: 'var(--text-muted)', fontSize: 12 }}>
+                          {formatMoney(toNum(ind.brokerCommission), ind.brokerCommissionCurrency || 'USD')}
+                        </div>
+                      ) : null}
+                    </td>
                     <td>{ind.commissionTotal ? formatMoney(ind.commissionTotal, cur) : '—'}</td>
                     <td>{rem != null ? fmtQty(rem) : '—'}</td>
                     <td className="table-actions-cell">
                       <RowActionsMenu
                         items={[
                           { label: 'Print', onClick: () => printIndent(ind._id) },
-                          shipmentByIndent[ind._id]
-                            ? {
-                                label: 'Open shipment',
-                                href: `/shipments?indent=${encodeURIComponent(ind._id)}&new=1`,
-                              }
-                            : {
-                                label: 'Create shipment',
-                                href: `/shipments?indent=${encodeURIComponent(ind._id)}&new=1`,
-                                hidden: !canEdit,
-                              },
+                          {
+                            label: shipCount ? 'Create next shipment lot' : 'Create shipment',
+                            href: `/shipments?indent=${encodeURIComponent(ind._id)}&new=1`,
+                            hidden: !canEdit,
+                          },
+                          {
+                            label: `View shipments (${shipCount})`,
+                            href: `/shipments?q=${encodeURIComponent(ind.indentNumber || '')}`,
+                            hidden: !shipCount,
+                          },
                           { label: 'Edit', hidden: !canEdit, onClick: () => openEdit(ind) },
                           {
                             label: 'Delete',

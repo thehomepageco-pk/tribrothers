@@ -36,6 +36,7 @@ const clientSchema = new mongoose.Schema({
   notes: String,
   ntnNumber: { type: String, default: '', trim: true },
   ntnFile: String, // filename of uploaded NTN file (saved as [Company]-NTN.ext)
+  documents: [{ type: String }],
   showAsNew: { type: Boolean, default: false },
 }, { timestamps: true });
 

@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } fro
 import { useNavigate, useSearchParams } from 'react-router-dom'
 import { useUrlSearch } from '@/hooks/useUrlSearch'
 import { useSort } from '@/hooks/useSort'
-import { ApiError, api, apiForm } from '@/api/client'
+import { api, apiForm } from '@/api/client'
 import { RowActionsMenu } from '@/components/RowActionsMenu'
 import { useAuth } from '@/context/AuthContext'
 import { useToast } from '@/context/ToastContext'
@@ -78,6 +78,7 @@ type Shipment = {
   blFile?: string | null
   shippingDocsFile?: string | null
   packingListFile?: string | null
+  containerNumbers?: string
   lines?: ShipmentLine[]
 }
 
@@ -88,6 +89,7 @@ type FormState = {
   shipmentType: string
   vesselName: string
   blNumber: string
+  containerNumbers: string
   shipmentDate: string
   eta: string
   portOfLoading: string
@@ -98,6 +100,25 @@ type FormState = {
   notes: string
 }
 
+type LineBalance = {
+  id: string
+  line: IndentLineOption
+  unit: string
+  quantity: number
+  shipped: number
+  remaining: number
+}
+
+type IndentBalance = {
+  lines: LineBalance[]
+  totalMt: number
+  shippedMt: number
+  remainingMt: number
+  previousCount: number
+}
+
+const EPS = 0.0001
+
 function blankForm(shipmentNumber = ''): FormState {
   return {
     indentId: '',
@@ -106,6 +127,7 @@ function blankForm(shipmentNumber = ''): FormState {
     shipmentType: '',
     vesselName: '',
     blNumber: '',
+    containerNumbers: '',
     shipmentDate: '',
     eta: '',
     portOfLoading: '',
@@ -119,6 +141,30 @@ function blankForm(shipmentNumber = ''): FormState {
 
 function contractOf(ind?: IndentOption | null) {
   return ind && typeof ind.salesContract === 'object' ? ind.salesContract : undefined
+}
+
+function qtyMt(qty: unknown, unit?: string) {
+  const q = toNum(qty)
+  return unit === 'KGS' ? q / 1000 : q
+}
+
+/** Default each line to what's still left to ship on the indent. */
+function remainingLineQty(balance: IndentBalance | null) {
+  const map: Record<string, string> = {}
+  for (const b of balance?.lines || []) map[b.id] = b.remaining > EPS ? fmtQty(b.remaining) : ''
+  return map
+}
+
+/** Sum of per-line quantities for the shipment header (single unit when possible, else MT). */
+function shippedTotalFromLines(balance: IndentBalance | null, lineQty: Record<string, string>) {
+  const included = (balance?.lines || []).filter((b) => toNum(lineQty[b.id]) > 0)
+  if (!included.length) return { quantity: '', unit: balance?.lines[0]?.unit || 'MT' }
+  const units = new Set(included.map((b) => b.unit))
+  if (units.size === 1) {
+    const unit = included[0].unit
+    return { quantity: fmtQty(included.reduce((s, b) => s + toNum(lineQty[b.id]), 0)), unit }
+  }
+  return { quantity: fmtQty(included.reduce((s, b) => s + qtyMt(lineQty[b.id], b.unit), 0)), unit: 'MT' }
 }
 
 export default function ShipmentsPage() {
@@ -140,7 +186,9 @@ export default function ShipmentsPage() {
   const [modalOpen, setModalOpen] = useState(false)
   const [editing, setEditing] = useState<Shipment | null>(null)
   const [form, setForm] = useState<FormState>(blankForm)
-  const [selectedLines, setSelectedLines] = useState<string[]>([])
+  /** indentLineId → quantity on this shipment (blank/0 = not on this shipment) */
+  const [lineQty, setLineQty] = useState<Record<string, string>>({})
+  const [splitLot, setSplitLot] = useState(false)
   const [blFile, setBlFile] = useState<File | null>(null)
   const [docsFile, setDocsFile] = useState<File | null>(null)
   const [saving, setSaving] = useState(false)
@@ -185,33 +233,67 @@ export default function ShipmentsPage() {
     [shipments],
   )
 
+  /** Indent qty vs what other shipments (lots) already carry, per indent line. */
+  const computeBalance = useCallback(
+    (indentId: string, excludeShipmentId?: string | null): IndentBalance | null => {
+      const ind = indentById.get(indentId)
+      if (!ind) return null
+      const lineShippedMt: Record<string, number> = {}
+      let untrackedMt = 0
+      let previousCount = 0
+      for (const s of shipments) {
+        if (s._id === excludeShipmentId || idOf(s.indent) !== indentId) continue
+        previousCount += 1
+        const tracked = (s.lines || []).filter((l) => l.indentLineId && toNum(l.quantity) > 0)
+        if (tracked.length) {
+          for (const l of tracked) {
+            const key = String(l.indentLineId)
+            lineShippedMt[key] = (lineShippedMt[key] || 0) + qtyMt(l.quantity, l.quantityUnit)
+          }
+        } else {
+          untrackedMt += qtyMt(s.shippedQuantity, s.shippedQuantityUnit)
+        }
+      }
+      const lines = (ind.lines || [])
+        .filter((l) => l._id)
+        .map((l) => {
+          const id = String(l._id)
+          const unit = l.quantityUnit || 'MT'
+          const shippedMt = lineShippedMt[id] || 0
+          const shipped = unit === 'KGS' ? shippedMt * 1000 : shippedMt
+          const quantity = toNum(l.quantity)
+          return { id, line: l, unit, quantity, shipped, remaining: Math.max(0, quantity - shipped) }
+        })
+      const totalMt = (ind.lines || []).reduce((s, l) => s + qtyMt(l.quantity, l.quantityUnit), 0)
+      const shippedMt = Object.values(lineShippedMt).reduce((a, b) => a + b, 0) + untrackedMt
+      return { lines, totalMt, shippedMt, remainingMt: Math.max(0, totalMt - shippedMt), previousCount }
+    },
+    [indentById, shipments],
+  )
+
+  const indentBalance = useMemo(
+    () => (form.indentId ? computeBalance(form.indentId, editing?._id) : null),
+    [form.indentId, editing, computeBalance],
+  )
+
   /** Fill empty fields from the chosen indent / contract (same defaults as the legacy page). */
   const applyIndent = useCallback(
-    (indentId: string, base: FormState): FormState => {
+    (indentId: string, base: FormState, quantities: Record<string, string>, balance: IndentBalance | null): FormState => {
       const ind = indentById.get(indentId)
       if (!ind) return { ...base, indentId }
       const contract = contractOf(ind)
-      const lines = ind.lines || []
-      const totalQty = lines.reduce((s, l) => s + toNum(l.quantity), 0)
+      const total = shippedTotalFromLines(balance, quantities)
       return {
         ...base,
         indentId,
         shipmentType: base.shipmentType || contract?.shipmentType || '',
         portOfLoading: base.portOfLoading || contract?.portOfShipment || ind.portOfShipment || '',
         portOfDischarge: base.portOfDischarge || contract?.portOfDischarge || ind.portOfDischarge || '',
-        shippedQuantity: base.shippedQuantity || (totalQty ? String(totalQty) : ''),
-        shippedQuantityUnit: base.shippedQuantity ? base.shippedQuantityUnit : lines[0]?.quantityUnit || 'MT',
+        shippedQuantity: total.quantity,
+        shippedQuantityUnit: total.unit,
       }
     },
     [indentById],
-  )
-
-  const shipmentForIndent = useCallback(
-    (indentId?: string | null) => {
-      if (!indentId) return null
-      return shipments.find((s) => idOf(s.indent) === indentId) || null
-    },
-    [shipments],
   )
 
   const openEdit = useCallback((s: Shipment) => {
@@ -223,6 +305,7 @@ export default function ShipmentsPage() {
       shipmentType: s.shipmentType || '',
       vesselName: s.vesselName || '',
       blNumber: s.blNumber || '',
+      containerNumbers: s.containerNumbers || '',
       shipmentDate: toDateInput(s.shipmentDate || s.etd),
       eta: toDateInput(s.eta),
       portOfLoading: s.portOfLoading || '',
@@ -232,7 +315,12 @@ export default function ShipmentsPage() {
       freeDays: s.freeDays != null ? String(s.freeDays) : '',
       notes: s.notes || '',
     })
-    setSelectedLines((s.lines || []).map((l) => String(l.indentLineId || '')).filter(Boolean))
+    const quantities: Record<string, string> = {}
+    for (const l of s.lines || []) {
+      if (l.indentLineId) quantities[String(l.indentLineId)] = l.quantity != null ? fmtQty(l.quantity) : ''
+    }
+    setLineQty(quantities)
+    setSplitLot(false)
     setBlFile(null)
     setDocsFile(null)
     setModalOpen(true)
@@ -240,31 +328,31 @@ export default function ShipmentsPage() {
 
   const openNew = useCallback(
     (indentId?: string) => {
-      if (indentId) {
-        const existing = shipmentForIndent(indentId)
-        if (existing) {
-          toast('A shipment already exists for this indent — opening it instead.', 'info')
-          openEdit(existing)
-          return
-        }
+      const balance = indentId ? computeBalance(indentId) : null
+      if (indentId && balance && balance.previousCount > 0 && balance.remainingMt <= EPS) {
+        const ind = indentById.get(indentId)
+        toast('This indent is already fully shipped — showing its shipments.', 'info')
+        if (ind?.indentNumber) setSearch(ind.indentNumber)
+        return
       }
       setEditing(null)
       let next = blankForm(nextNumber())
-      let lineIds: string[] = []
+      let quantities: Record<string, string> = {}
       if (indentId && indentById.has(indentId)) {
-        next = applyIndent(indentId, next)
-        lineIds = (indentById.get(indentId)?.lines || []).map((l) => String(l._id || '')).filter(Boolean)
+        quantities = remainingLineQty(balance)
+        next = applyIndent(indentId, next, quantities, balance)
       }
       setForm(next)
-      setSelectedLines(lineIds)
+      setLineQty(quantities)
+      setSplitLot(false)
       setBlFile(null)
       setDocsFile(null)
       setModalOpen(true)
     },
-    [applyIndent, indentById, nextNumber, openEdit, shipmentForIndent, toast],
+    [applyIndent, computeBalance, indentById, nextNumber, setSearch, toast],
   )
 
-  // ?new=1 and/or ?indent=<id> — open existing shipment when one already exists for the indent
+  // ?new=1 and/or ?indent=<id> — start a new shipment (lot) for the indent
   useEffect(() => {
     if (loading || paramsHandled.current) return
     const indentParam = searchParams.get('indent')
@@ -288,21 +376,41 @@ export default function ShipmentsPage() {
     setForm((f) => ({ ...f, [key]: value }))
 
   const onIndentChange = (indentId: string) => {
-    if (!editing && indentId) {
-      const existing = shipmentForIndent(indentId)
-      if (existing) {
-        toast('A shipment already exists for this indent — opening it instead.', 'info')
-        openEdit(existing)
-        return
-      }
-    }
-    setForm((f) => applyIndent(indentId, f))
-    const ind = indentById.get(indentId)
-    setSelectedLines((ind?.lines || []).map((l) => String(l._id || '')).filter(Boolean))
+    const balance = computeBalance(indentId, editing?._id)
+    const quantities = remainingLineQty(balance)
+    setForm((f) => applyIndent(indentId, f, quantities, balance))
+    setLineQty(quantities)
+    setSplitLot(false)
   }
 
-  const toggleLine = (id: string) =>
-    setSelectedLines((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]))
+  const onLineQtyChange = (id: string, value: string) => {
+    const next = { ...lineQty, [id]: value }
+    setLineQty(next)
+    const total = shippedTotalFromLines(indentBalance, next)
+    setForm((f) => ({ ...f, shippedQuantity: total.quantity, shippedQuantityUnit: total.unit }))
+  }
+
+  const indentRemaining = useMemo(() => {
+    const map = new Map<string, IndentBalance>()
+    for (const i of indents) {
+      const b = computeBalance(i._id, editing?._id)
+      if (b) map.set(i._id, b)
+    }
+    return map
+  }, [indents, computeBalance, editing])
+
+  const thisShipmentMt = useMemo(
+    () => (indentBalance?.lines || []).reduce((s, b) => s + qtyMt(lineQty[b.id], b.unit), 0),
+    [indentBalance, lineQty],
+  )
+  const hasLineBalances = (indentBalance?.lines.length || 0) > 0
+  const effectiveShipmentMt = hasLineBalances
+    ? thisShipmentMt
+    : qtyMt(form.shippedQuantity, form.shippedQuantityUnit)
+  const isPartial =
+    !!indentBalance && effectiveShipmentMt > EPS && effectiveShipmentMt < indentBalance.remainingMt - EPS
+  const lotNumber = (indentBalance?.previousCount || 0) + 1
+  const leftAfterMt = indentBalance ? Math.max(0, indentBalance.remainingMt - effectiveShipmentMt) : 0
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault()
@@ -311,19 +419,44 @@ export default function ShipmentsPage() {
     if (!form.shipmentNumber.trim()) return toast('Enter a shipment number.', 'error')
     if (!form.status) return toast('Select a status.', 'error')
 
+    if (hasLineBalances && indentBalance) {
+      if (!(thisShipmentMt > EPS)) return toast('Enter a quantity for at least one indent line.', 'error')
+      for (const b of indentBalance.lines) {
+        const q = toNum(lineQty[b.id])
+        if (q < 0) return toast('Quantities cannot be negative.', 'error')
+        if (q > b.remaining + EPS) {
+          return toast(
+            `${nameOf(b.line.product, ['name'])}: ${fmtQty(q)} ${b.unit} exceeds what is left on the indent (${fmtQty(b.remaining)} ${b.unit}).`,
+            'error',
+          )
+        }
+      }
+    } else if (indentBalance && effectiveShipmentMt > indentBalance.remainingMt + EPS) {
+      return toast(
+        `Shipped quantity exceeds the remaining indent quantity (${fmtQty(indentBalance.remainingMt)} MT).`,
+        'error',
+      )
+    }
+
     const contract = contractOf(selectedIndent)
     const salesContractId = contract?._id || (selectedIndent ? idOf(selectedIndent.salesContract) : '')
 
-    const lineChoices = (selectedIndent?.lines || [])
-      .filter((l) => l._id && selectedLines.includes(String(l._id)))
-      .map((l) => ({
+    const lineChoices = (indentBalance?.lines || [])
+      .filter((b) => toNum(lineQty[b.id]) > 0)
+      .map((b) => ({
         indent: selectedIndent?._id,
-        indentLineId: l._id,
-        client: idOf(l.client) || undefined,
-        product: idOf(l.product) || undefined,
-        quantity: toNum(l.quantity) || undefined,
-        quantityUnit: l.quantityUnit || 'MT',
+        indentLineId: b.id,
+        client: idOf(b.line.client) || undefined,
+        product: idOf(b.line.product) || undefined,
+        quantity: toNum(lineQty[b.id]),
+        quantityUnit: b.unit,
       }))
+
+    let notes = form.notes.trim()
+    if (splitLot && isPartial) {
+      const lotNote = `Lot ${lotNumber}${lotNumber === 1 ? ' of 2' : ''} — partial shipment; ${fmtQty(leftAfterMt)} MT remaining on indent ${selectedIndent?.indentNumber || ''}.`.trim()
+      if (!notes.includes(`Lot ${lotNumber}`)) notes = notes ? `${lotNote}\n${notes}` : lotNote
+    }
 
     const fd = new FormData()
     fd.append('indentId', form.indentId)
@@ -333,6 +466,7 @@ export default function ShipmentsPage() {
     fd.append('shipmentType', form.shipmentType)
     fd.append('vesselName', form.vesselName.trim())
     fd.append('blNumber', form.blNumber.trim())
+    fd.append('containerNumbers', form.containerNumbers.trim())
     fd.append('shipmentDate', form.shipmentDate)
     fd.append('etd', form.shipmentDate)
     fd.append('eta', form.eta)
@@ -341,8 +475,8 @@ export default function ShipmentsPage() {
     fd.append('shippedQuantity', form.shippedQuantity)
     fd.append('shippedQuantityUnit', form.shippedQuantityUnit)
     fd.append('freeDays', form.freeDays)
-    fd.append('notes', form.notes.trim())
-    fd.append('lines', JSON.stringify(lineChoices))
+    fd.append('notes', notes)
+    if (hasLineBalances || editing) fd.append('lines', JSON.stringify(lineChoices))
 
     if (editing) {
       fd.append('keepBlFile', blFile ? 'false' : editing.blFile ? 'true' : 'false')
@@ -370,21 +504,7 @@ export default function ShipmentsPage() {
         navigate(`/invoices?shipment=${encodeURIComponent(savedId)}&new=1`)
       }
     } catch (err) {
-      if (err instanceof ApiError && err.status === 409) {
-        const shipmentId =
-          err.data && typeof err.data === 'object' && err.data !== null && 'shipmentId' in err.data
-            ? String((err.data as { shipmentId: unknown }).shipmentId)
-            : ''
-        toast(err.message || 'A shipment already exists for this indent.', 'info')
-        const existing = shipmentId ? shipments.find((s) => s._id === shipmentId) : shipmentForIndent(form.indentId)
-        if (existing) openEdit(existing)
-        else if (form.indentId) {
-          paramsHandled.current = false
-          navigate(`/shipments?indent=${encodeURIComponent(form.indentId)}&new=1`)
-        }
-      } else {
-        toast(errMsg(err, 'Save failed'), 'error')
-      }
+      toast(errMsg(err, 'Save failed'), 'error')
     } finally {
       setSaving(false)
     }
@@ -413,6 +533,7 @@ export default function ShipmentsPage() {
         nameOf(s.salesContract, ['contractNumber']),
         s.vesselName,
         s.blNumber,
+        s.containerNumbers,
         s.status,
         s.shipmentType,
       ]
@@ -558,12 +679,16 @@ export default function ShipmentsPage() {
                   const supplier = nameOf(c?.supplier, ['companyName'])
                   const contractNo = c?.contractNumber || ''
                   const parts = [i.indentNumber, contractNo].filter(Boolean)
-                  const taken = !editing && !!shipmentForIndent(i._id)
+                  const bal = indentRemaining.get(i._id)
+                  const fullyShipped = !editing && !!bal && bal.previousCount > 0 && bal.remainingMt <= EPS
+                  const lotHint = bal && bal.previousCount > 0 && !fullyShipped
+                    ? ` — ${fmtQty(bal.remainingMt)} MT left`
+                    : ''
                   return {
                     value: i._id,
-                    disabled: taken,
+                    disabled: fullyShipped,
                     label: `${parts.join(' — ')}${hasDisplayName(supplier) ? ` (${supplier})` : ''}${
-                      taken ? ' — shipment exists' : ''
+                      fullyShipped ? ' — fully shipped' : lotHint
                     }`,
                   }
                 })}
@@ -623,6 +748,18 @@ export default function ShipmentsPage() {
               <input id="sh-bl" value={form.blNumber} onChange={(e) => setField('blNumber', e.target.value)} />
             </div>
             <div>
+              <label htmlFor="sh-container">Container number</label>
+              <input
+                id="sh-container"
+                placeholder="e.g. MSCU1234567 (comma-separate several)"
+                value={form.containerNumbers}
+                onChange={(e) => setField('containerNumbers', e.target.value)}
+              />
+            </div>
+          </div>
+
+          <div className="sh-form-row">
+            <div>
               <label htmlFor="sh-free">Free days</label>
               <input
                 id="sh-free"
@@ -656,6 +793,9 @@ export default function ShipmentsPage() {
                 type="number"
                 min="0"
                 step="any"
+                readOnly={hasLineBalances}
+                className={hasLineBalances ? 'input-readonly' : undefined}
+                title={hasLineBalances ? 'Sum of the per-line quantities below' : undefined}
                 value={form.shippedQuantity}
                 onChange={(e) => setField('shippedQuantity', e.target.value)}
               />
@@ -683,6 +823,7 @@ export default function ShipmentsPage() {
               <label htmlFor="sh-unit">Quantity unit</label>
               <select
                 id="sh-unit"
+                disabled={hasLineBalances}
                 value={form.shippedQuantityUnit}
                 onChange={(e) => setField('shippedQuantityUnit', e.target.value)}
               >
@@ -695,26 +836,83 @@ export default function ShipmentsPage() {
             </div>
           </div>
 
-          {selectedIndent && (selectedIndent.lines || []).length > 0 ? (
+          {selectedIndent && indentBalance ? (
             <div className="panel" style={{ marginTop: 8, marginBottom: 16 }}>
-              <div className="panel-title">Indent lines on this shipment</div>
-              {(selectedIndent.lines || []).map((l, i) => {
-                const id = String(l._id || '')
-                return (
-                  <label key={id || i} className="checkbox-row" style={{ margin: '6px 0' }}>
-                    <input
-                      type="checkbox"
-                      disabled={!id}
-                      checked={id ? selectedLines.includes(id) : false}
-                      onChange={() => id && toggleLine(id)}
-                    />
+              <div className="panel-title">
+                Indent {selectedIndent.indentNumber || ''} — shipment balance
+                {indentBalance.previousCount > 0
+                  ? ` (${indentBalance.previousCount} earlier shipment${indentBalance.previousCount > 1 ? 's' : ''})`
+                  : ''}
+              </div>
+              {hasLineBalances ? (
+                <div className="table-wrap">
+                  <table className="sh-balance-table">
+                    <thead>
+                      <tr>
+                        <th>Product</th>
+                        <th>Client</th>
+                        <th>Indent qty</th>
+                        <th>Previously shipped</th>
+                        <th>Remaining</th>
+                        <th>This shipment</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {indentBalance.lines.map((b) => {
+                        const q = toNum(lineQty[b.id])
+                        const over = q > b.remaining + EPS
+                        return (
+                          <tr key={b.id}>
+                            <td>{nameOf(b.line.product, ['name'])}</td>
+                            <td>{nameOf(b.line.client, ['companyName'])}</td>
+                            <td>
+                              {fmtQty(b.quantity)} {b.unit}
+                            </td>
+                            <td>
+                              {fmtQty(b.shipped)} {b.unit}
+                            </td>
+                            <td>
+                              {fmtQty(b.remaining)} {b.unit}
+                            </td>
+                            <td>
+                              <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
+                                <input
+                                  type="number"
+                                  min="0"
+                                  step="any"
+                                  aria-label={`Quantity on this shipment for ${nameOf(b.line.product, ['name'])}`}
+                                  value={lineQty[b.id] ?? ''}
+                                  onChange={(e) => onLineQtyChange(b.id, e.target.value)}
+                                />
+                                <span className={over ? 'sh-balance-over' : 'form-hint'} style={{ margin: 0 }}>
+                                  {b.unit}
+                                </span>
+                              </div>
+                            </td>
+                          </tr>
+                        )
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              ) : null}
+              <p className="form-hint" style={{ marginBottom: 0 }}>
+                Indent total {fmtQty(indentBalance.totalMt)} MT · previously shipped{' '}
+                {fmtQty(indentBalance.shippedMt)} MT · remaining {fmtQty(indentBalance.remainingMt)} MT · this
+                shipment {fmtQty(effectiveShipmentMt)} MT
+              </p>
+              {isPartial ? (
+                <div className="form-hint" style={{ marginTop: 8 }}>
+                  <label className="checkbox-row" style={{ margin: 0 }}>
+                    <input type="checkbox" checked={splitLot} onChange={(e) => setSplitLot(e.target.checked)} />
                     <span>
-                      {nameOf(l.client, ['companyName'])} / {nameOf(l.product, ['name'])} ({fmtQty(l.quantity)}{' '}
-                      {l.quantityUnit || 'MT'})
+                      {lotNumber === 1 ? 'Create as first of two lots' : `Mark as lot ${lotNumber} (partial shipment)`}
+                      {' — '}
+                      {fmtQty(leftAfterMt)} MT will stay open on the indent for the next shipment
                     </span>
                   </label>
-                )
-              })}
+                </div>
+              ) : null}
             </div>
           ) : null}
 
@@ -813,7 +1011,12 @@ export default function ShipmentsPage() {
                         <span className={badgeClassForStatus(s.status)}>{s.status || 'Draft'}</span>
                       </td>
                       <td>{s.vesselName || '—'}</td>
-                      <td>{s.blNumber || '—'}</td>
+                      <td>
+                        {s.blNumber || '—'}
+                        {s.containerNumbers ? (
+                          <div style={{ color: 'var(--text-muted)', fontSize: 12 }}>Ctr: {s.containerNumbers}</div>
+                        ) : null}
+                      </td>
                       <td>{formatDate(s.shipmentDate || s.etd)}</td>
                       <td>{formatDate(s.eta)}</td>
                       <td>{s.shipmentType || '—'}</td>

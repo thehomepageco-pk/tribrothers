@@ -27,6 +27,7 @@ const NUM_KEYS = [
   'defaultIncomeTax',
   'defaultSalesTax',
   'mailPort',
+  'sessionTimeoutMinutes',
 ] as const
 
 type FormValues = Record<(typeof TEXT_KEYS)[number] | (typeof NUM_KEYS)[number], string>
@@ -232,6 +233,22 @@ export default function SettingsPage() {
             <div className="field">
               <label htmlFor="s-defaultSalesTax">Default sales tax (%)</label>
               <input id="s-defaultSalesTax" type="number" step="0.01" value={values.defaultSalesTax} onChange={set('defaultSalesTax')} />
+            </div>
+            <div className="field">
+              <label htmlFor="s-sessionTimeoutMinutes">Session timeout (minutes)</label>
+              <input
+                id="s-sessionTimeoutMinutes"
+                type="number"
+                min={5}
+                max={120}
+                step={1}
+                placeholder="15"
+                value={values.sessionTimeoutMinutes}
+                onChange={set('sessionTimeoutMinutes')}
+              />
+              <small style={{ color: 'var(--text-muted)' }}>
+                Auto-logout after inactivity (recommended 15–20). Enforced on server and client.
+              </small>
             </div>
           </div>
         </div>

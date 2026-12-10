@@ -35,6 +35,7 @@ const supplierSchema = new mongoose.Schema({
   web: String,
   notes: { type: String, default: '', trim: true },
   productSpecsFile: String,
+  documents: [{ type: String }],
   showAsNew: { type: Boolean, default: false },
   bankAccounts: { type: [supplierBankAccountSchema], default: [] },
 }, { timestamps: true });

@@ -7,8 +7,11 @@ import {
   type DraftClientLink,
   type DraftSupplierLink,
 } from '@/components/EntityLinkDrafts'
+import { DocumentManager } from '@/components/DocumentManager'
 import { EntityImportPanel } from '@/components/EntityImportPanel'
+import { QuickCreateModal } from '@/components/QuickCreateModal'
 import { RowActionsMenu } from '@/components/RowActionsMenu'
+import { SupplierLinkEditModal, type PriceHistoryEntry } from '@/components/SupplierLinkEditModal'
 import { Info } from '@/components/ui/Info'
 import { SearchableSelect } from '@/components/SearchableSelect'
 import { Modal } from '@/components/ui/Modal'
@@ -38,6 +41,9 @@ type SupplierLink = {
   MOQ?: string
   leadTime?: string
   notes?: string
+  productInfoFile?: string
+  lastUpdated?: string
+  priceHistory?: PriceHistoryEntry[]
 }
 
 type ClientLink = {
@@ -895,6 +901,10 @@ export default function ProductsPage() {
       {detail ? (
         <ProductDetail
           product={detail}
+          onProductUpdated={(p) => {
+            setProducts((prev) => prev.map((x) => (x._id === p._id ? { ...x, ...p } : x)))
+            setDetail((d) => (d && d._id === p._id ? { ...d, ...p } : d))
+          }}
           onClose={() => setDetail(null)}
           onEdit={() => {
             const p = detail
@@ -911,13 +921,54 @@ function ProductDetail({
   product,
   onClose,
   onEdit,
+  onProductUpdated,
 }: {
   product: Product
   onClose: () => void
   onEdit: () => void
+  onProductUpdated?: (p: Product) => void
 }) {
   const { canEdit, canDelete, canEmail } = useAuth()
   const { toast } = useToast()
+  const [docsBusy, setDocsBusy] = useState(false)
+  const [editSupplierLink, setEditSupplierLink] = useState<SupplierLink | null>(null)
+  const [quickCreate, setQuickCreate] = useState<'supplier' | 'client' | null>(null)
+
+  async function uploadDocuments(files: FileList) {
+    setDocsBusy(true)
+    try {
+      const fd = new FormData()
+      for (const f of Array.from(files)) fd.append('otherDocuments', f)
+      const res = await apiForm<{ product?: Product }>(`/api/products/${product._id}`, fd, 'PUT')
+      if (res?.product) onProductUpdated?.(res.product)
+      toast(files.length > 1 ? `${files.length} documents uploaded` : 'Document uploaded', 'success')
+    } catch (err) {
+      toast(errorMessage(err, 'Upload failed'), 'error')
+    } finally {
+      setDocsBusy(false)
+    }
+  }
+
+  async function deleteDocument(filename: string) {
+    if (!window.confirm(`Delete ${displayFileName(filename)}?`)) return
+    setDocsBusy(true)
+    try {
+      const res = await api<{ product?: Product }>(
+        `/api/products/${product._id}/documents/${encodeURIComponent(filename)}`,
+        { method: 'DELETE' },
+      )
+      onProductUpdated?.(
+        res?.product
+          ? { ...product, otherDocuments: res.product.otherDocuments || [] }
+          : { ...product, otherDocuments: (product.otherDocuments || []).filter((f) => f !== filename) },
+      )
+      toast('Document deleted', 'success')
+    } catch (err) {
+      toast(errorMessage(err, 'Delete failed'), 'error')
+    } finally {
+      setDocsBusy(false)
+    }
+  }
 
   const [supplierLinks, setSupplierLinks] = useState<SupplierLink[]>([])
   const [clientLinks, setClientLinks] = useState<ClientLink[]>([])
@@ -1074,21 +1125,18 @@ function ProductDetail({
         <div className="span-2">
           <Info label="Product note">{product.productNote || '—'}</Info>
         </div>
-        <div className="span-2">
-          <Info label="Other documents">
-            {product.otherDocuments && product.otherDocuments.length ? (
-              <div style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
-                {product.otherDocuments.map((f) => (
-                  <a key={f} href={uploadUrl(f)} target="_blank" rel="noreferrer" style={{ color: 'var(--accent)' }}>
-                    {displayFileName(f)}
-                  </a>
-                ))}
-              </div>
-            ) : (
-              '—'
-            )}
-          </Info>
-        </div>
+      </div>
+
+      <div style={{ marginBottom: 18 }}>
+        <DocumentManager
+          title="Other documents"
+          documents={product.otherDocuments || []}
+          canEdit={canEdit}
+          canDelete={canDelete}
+          uploading={docsBusy}
+          onUpload={(files) => void uploadDocuments(files)}
+          onDelete={(filename) => void deleteDocument(filename)}
+        />
       </div>
 
       {loading ? (
@@ -1125,15 +1173,26 @@ function ProductDetail({
                           <td>{l.leadTime || '—'}</td>
                           <td>{l.notes || '—'}</td>
                           <td>
-                            {canDelete && (
-                              <button
-                                type="button"
-                                className="btn btn-secondary btn-sm"
-                                onClick={() => void removeSupplierLink(l._id)}
-                              >
-                                Unlink
-                              </button>
-                            )}
+                            <div className="row-actions">
+                              {canEdit && (
+                                <button
+                                  type="button"
+                                  className="btn btn-secondary btn-sm"
+                                  onClick={() => setEditSupplierLink(l)}
+                                >
+                                  Edit
+                                </button>
+                              )}
+                              {canDelete && (
+                                <button
+                                  type="button"
+                                  className="btn btn-secondary btn-sm"
+                                  onClick={() => void removeSupplierLink(l._id)}
+                                >
+                                  Unlink
+                                </button>
+                              )}
+                            </div>
                           </td>
                         </tr>
                       )
@@ -1154,6 +1213,9 @@ function ProductDetail({
                     .filter((s) => !linkedSupplierIds.has(s._id))
                     .map((s) => ({ value: s._id, label: s.companyName || s._id }))}
                 />
+                <button type="button" className="action-btn" onClick={() => setQuickCreate('supplier')}>
+                  + New supplier
+                </button>
                 <input
                   type="text"
                   placeholder="Notes (optional)"
@@ -1220,6 +1282,9 @@ function ProductDetail({
                     .filter((c) => !linkedClientIds.has(c._id))
                     .map((c) => ({ value: c._id, label: c.companyName || c._id }))}
                 />
+                <button type="button" className="action-btn" onClick={() => setQuickCreate('client')}>
+                  + New client
+                </button>
                 <input
                   type="text"
                   placeholder="Notes (optional)"
@@ -1233,6 +1298,34 @@ function ProductDetail({
             )}
           </div>
         </>
+      )}
+
+      {editSupplierLink && (
+        <SupplierLinkEditModal
+          link={editSupplierLink}
+          title={`Edit link — ${nameOf(editSupplierLink.supplierId)}`}
+          allowInfoFile
+          onClose={() => setEditSupplierLink(null)}
+          onSaved={loadLinks}
+        />
+      )}
+
+      {quickCreate && (
+        <QuickCreateModal
+          type={quickCreate}
+          onClose={() => setQuickCreate(null)}
+          onCreated={(entity) => {
+            if (quickCreate === 'supplier') {
+              const s = entity as Supplier
+              setSuppliers((prev) => [...prev.filter((x) => x._id !== s._id), s])
+              setSupplierPick(s._id)
+            } else {
+              const c = entity as Client
+              setClients((prev) => [...prev.filter((x) => x._id !== c._id), c])
+              setClientPick(c._id)
+            }
+          }}
+        />
       )}
     </Modal>
   )

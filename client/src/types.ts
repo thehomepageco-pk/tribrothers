@@ -133,17 +133,44 @@ export type Client = {
   createdAt?: string
 }
 
+export type Broker = {
+  _id: string
+  name?: string
+  companyName?: string
+  contactPerson?: string
+  phone?: string
+  email?: string
+  address?: string
+  ntnNumber?: string
+  notes?: string
+  documents?: string[]
+  showAsNew?: boolean
+  indents?: Array<{
+    _id: string
+    indentNumber?: string
+    indentDate?: string
+    brokerCommission?: number
+    brokerCommissionCurrency?: string
+    client?: { _id?: string; companyName?: string } | string | null
+    salesContract?: { _id?: string; contractNumber?: string } | string | null
+  }>
+  createdAt?: string
+  updatedAt?: string
+}
+
 export type Quotation = {
   _id: string
   product?: Product | string
   client?: Client | string
   supplierProduct?: string
   offer?: string
-  baseCost?: number
-  margin?: number
   finalPrice?: number
   hsCode?: string
-  duties?: number
+  duties?: string
+  importDuty?: number
+  incomeTax?: number
+  salesTax?: number
+  notes?: string
   createdAt?: string
 }
 
@@ -206,13 +233,22 @@ export type Indent = {
   portOfDischarge?: string
   sellingPricePerMt?: number
   sellingPriceCurrency?: string
+  client?: Client | string | null
+  clientNtnNumber?: string
+  broker?: Broker | string | null
+  brokerCommission?: number
+  brokerCommissionCurrency?: string
   lines?: Array<{
-    clientId?: string | Client
-    productId?: string | Product
+    _id?: string
+    /** Legacy — mirrors the indent header client. */
+    client?: string | Client
+    product?: string | Product
     contractLineId?: string
     quantityUnit?: string
     quantity?: number
     ntnNumber?: string
+    sellingPrice?: number
+    currency?: string
   }>
   createdAt?: string
 }
@@ -237,6 +273,7 @@ export type Shipment = {
   notes?: string
   blFile?: string
   shippingDocsFile?: string
+  containerNumbers?: string
   lines?: unknown[]
   createdAt?: string
 }
@@ -321,6 +358,7 @@ export type Settings = {
   mailPass?: string
   mailFrom?: string
   emailSignature?: string
+  sessionTimeoutMinutes?: number
 }
 
 export type EmailTemplate = {

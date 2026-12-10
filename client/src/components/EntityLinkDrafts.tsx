@@ -1,4 +1,5 @@
 import { useMemo, useState } from 'react'
+import { QuickCreateModal, type QuickCreateType } from '@/components/QuickCreateModal'
 import { SearchableSelect } from '@/components/SearchableSelect'
 
 export type DraftSupplierLink = {
@@ -30,10 +31,29 @@ function labelOf(item: Named) {
   return item.name || item.companyName || item._id
 }
 
+/** Parent list plus records quick-created from this panel (parent lists may not refresh). */
+function useWithCreated(list: Named[]) {
+  const [created, setCreated] = useState<Named[]>([])
+  const merged = useMemo(() => {
+    const ids = new Set(list.map((x) => x._id))
+    return [...list, ...created.filter((x) => !ids.has(x._id))]
+  }, [list, created])
+  const add = (item: Named) => setCreated((prev) => [...prev.filter((x) => x._id !== item._id), item])
+  return [merged, add] as const
+}
+
+function QuickNewButton({ label, disabled, onClick }: { label: string; disabled?: boolean; onClick: () => void }) {
+  return (
+    <button type="button" className="btn btn-ghost btn-sm" disabled={disabled} onClick={onClick}>
+      + New {label}
+    </button>
+  )
+}
+
 /** Draft product↔supplier and product↔client links while creating a product. */
 export function ProductLinkDrafts({
-  suppliers,
-  clients,
+  suppliers: supplierList,
+  clients: clientList,
   supplierDrafts,
   clientDrafts,
   onSupplierDrafts,
@@ -50,6 +70,9 @@ export function ProductLinkDrafts({
 }) {
   const [supplierId, setSupplierId] = useState('')
   const [clientId, setClientId] = useState('')
+  const [suppliers, addSupplier] = useWithCreated(supplierList)
+  const [clients, addClient] = useWithCreated(clientList)
+  const [quick, setQuick] = useState<Extract<QuickCreateType, 'supplier' | 'client'> | null>(null)
 
   const usedSuppliers = useMemo(() => new Set(supplierDrafts.map((d) => d.supplierId)), [supplierDrafts])
   const usedClients = useMemo(() => new Set(clientDrafts.map((d) => d.clientId)), [clientDrafts])
@@ -73,6 +96,7 @@ export function ProductLinkDrafts({
               .filter((s) => !usedSuppliers.has(s._id))
               .map((s) => ({ value: s._id, label: labelOf(s) }))}
           />
+          <QuickNewButton label="supplier" disabled={disabled} onClick={() => setQuick('supplier')} />
           <button
             type="button"
             className="btn btn-secondary btn-sm"
@@ -182,6 +206,7 @@ export function ProductLinkDrafts({
               .filter((c) => !usedClients.has(c._id))
               .map((c) => ({ value: c._id, label: labelOf(c) }))}
           />
+          <QuickNewButton label="client" disabled={disabled} onClick={() => setQuick('client')} />
           <button
             type="button"
             className="btn btn-secondary btn-sm"
@@ -231,13 +256,30 @@ export function ProductLinkDrafts({
           <p className="form-hint">No client links yet.</p>
         )}
       </div>
+
+      {quick ? (
+        <QuickCreateModal
+          type={quick}
+          onClose={() => setQuick(null)}
+          onCreated={(entity) => {
+            const item = entity as Named
+            if (quick === 'supplier') {
+              addSupplier(item)
+              setSupplierId(item._id)
+            } else {
+              addClient(item)
+              setClientId(item._id)
+            }
+          }}
+        />
+      ) : null}
     </div>
   )
 }
 
 /** Draft product links while creating a supplier or client. */
 export function ProductAttachmentDrafts({
-  products,
+  products: productList,
   drafts,
   onChange,
   showPricing = false,
@@ -252,6 +294,8 @@ export function ProductAttachmentDrafts({
   title?: string
 }) {
   const [productId, setProductId] = useState('')
+  const [products, addProduct] = useWithCreated(productList)
+  const [quickOpen, setQuickOpen] = useState(false)
   const used = useMemo(() => new Set(drafts.map((d) => d.productId)), [drafts])
 
   return (
@@ -270,6 +314,7 @@ export function ProductAttachmentDrafts({
             .filter((p) => !used.has(p._id))
             .map((p) => ({ value: p._id, label: labelOf(p) }))}
         />
+        <QuickNewButton label="product" disabled={disabled} onClick={() => setQuickOpen(true)} />
         <button
           type="button"
           className="btn btn-secondary btn-sm"
@@ -361,6 +406,18 @@ export function ProductAttachmentDrafts({
       ) : (
         <p className="form-hint">No product links yet.</p>
       )}
+
+      {quickOpen ? (
+        <QuickCreateModal
+          type="product"
+          onClose={() => setQuickOpen(false)}
+          onCreated={(entity) => {
+            const item = entity as Named
+            addProduct(item)
+            setProductId(item._id)
+          }}
+        />
+      ) : null}
     </div>
   )
 }

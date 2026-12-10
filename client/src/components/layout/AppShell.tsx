@@ -22,6 +22,8 @@ import {
   LogOut,
   ClipboardList,
   ListTodo,
+  Handshake,
+  Landmark,
   UserRound,
   KeyRound,
   Camera,
@@ -79,6 +81,8 @@ const RAIL: RailItem[] = [
   { to: '/sales-contracts', tip: 'Sales Contracts', icon: ClipboardList, perm: 'quotes' },
   { to: '/indents', tip: 'Indents', icon: Boxes, perm: 'quotes' },
   { to: '/shipments', tip: 'Shipments', icon: Ship, perm: 'quotes' },
+  { to: '/brokers', tip: 'Brokers', icon: Handshake, perm: 'quotes' },
+  { to: '/letters-of-credit', tip: 'Letters of Credit', icon: Landmark, perm: 'quotes' },
   { to: '/invoices', tip: 'Invoices', icon: Receipt, perm: 'quotes' },
   { to: '/commissions', tip: 'Commissions', icon: Wallet, perm: 'quotes' },
   { to: '/mail', tip: 'Mail', icon: Mail, perm: 'mail' },
@@ -119,6 +123,14 @@ function toHits(data: SearchResponse): SearchHit[] {
     { key: 'contracts', type: 'Contract', href: '/sales-contracts', label: (d: SearchDoc) => str(d.contractNumber), meta: () => '' },
     { key: 'indents', type: 'Indent', href: '/indents', label: (d: SearchDoc) => str(d.indentNumber), meta: () => '' },
     { key: 'shipments', type: 'Shipment', href: '/shipments', label: (d: SearchDoc) => str(d.shipmentNumber), meta: (d: SearchDoc) => str(d.blNumber) },
+    { key: 'brokers', type: 'Broker', href: '/brokers', label: (d: SearchDoc) => str(d.name) || str(d.companyName), meta: (d: SearchDoc) => str(d.companyName) },
+    {
+      key: 'lettersOfCredit',
+      type: 'LC',
+      href: '/letters-of-credit',
+      label: (d: SearchDoc) => str(d.lcNumber),
+      meta: () => '',
+    },
     { key: 'invoices', type: 'Invoice', href: '/invoices', label: (d: SearchDoc) => str(d.invoiceNumber), meta: () => '' },
   ]
   const record = data as Record<string, SearchDoc[] | undefined>

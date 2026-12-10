@@ -324,3 +324,42 @@
     @media (max-width: 640px) {
       .form-row-2 { grid-template-columns: 1fr; }
     }
+
+/* Task discussion */
+.task-chat { display: flex; flex-direction: column; gap: 10px; }
+.task-chat-list {
+  max-height: 320px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 4px 2px;
+}
+.task-chat-msg {
+  border: 1px solid var(--border-color, #e2e8f0);
+  border-radius: 10px;
+  padding: 8px 10px;
+  background: var(--surface-2, #f8fafc);
+  max-width: 90%;
+}
+.task-chat-msg.is-mine { align-self: flex-end; background: var(--accent-soft, #eef2ff); }
+.task-chat-meta { display: flex; gap: 8px; align-items: baseline; font-size: 0.78rem; color: var(--text-muted, #64748b); }
+.task-chat-meta strong { color: var(--text, #0f172a); }
+.task-chat-body { white-space: pre-wrap; word-break: break-word; margin-top: 2px; }
+.task-chat-form { display: flex; gap: 8px; align-items: flex-end; }
+.task-chat-form textarea { flex: 1; margin: 0; }
+
+/* Inline "+ New …" next to a searchable select */
+.select-with-new { display: flex; gap: 6px; align-items: center; }
+.select-with-new > .searchable-select-wrap { flex: 1; min-width: 0; }
+.select-with-new > .action-btn { white-space: nowrap; }
+
+/* Shipment indent balance */
+.sh-balance-table td, .sh-balance-table th { padding: 6px 8px; }
+.sh-balance-table input[type='number'] { max-width: 120px; margin: 0; }
+.sh-balance-over { color: #dc2626; font-weight: 600; }
+
+/* Supplier price history */
+.price-history-list { margin: 6px 0 0; padding: 0; list-style: none; font-size: 0.85rem; }
+.price-history-list li { display: flex; gap: 12px; padding: 3px 0; border-bottom: 1px dashed var(--border-color, #e2e8f0); }
+.price-history-list li span:first-child { min-width: 96px; color: var(--text-muted, #64748b); }

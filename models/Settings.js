@@ -21,6 +21,8 @@ const settingsSchema = new mongoose.Schema(
     mailPass: { type: String, default: '' },
     mailFrom: { type: String, default: '' },
     emailSignature: { type: String, default: 'Best regards,\nTri Brothers Team' },
+    /** Auto-logout after this many minutes of inactivity (15–20 recommended). */
+    sessionTimeoutMinutes: { type: Number, default: 15, min: 5, max: 120 },
   },
   { timestamps: true }
 );

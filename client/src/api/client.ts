@@ -1,3 +1,6 @@
+/** Fired on `window` when the server answers 401 with code SESSION_TIMEOUT. */
+export const SESSION_TIMEOUT_EVENT = 'tri:session-timeout'
+
 export class ApiError extends Error {
   status: number
   data: unknown
@@ -59,6 +62,15 @@ export async function api<T = unknown>(
           },
         }),
       )
+    }
+    if (
+      typeof window !== 'undefined' &&
+      res.status === 401 &&
+      data &&
+      typeof data === 'object' &&
+      (data as { code?: string }).code === 'SESSION_TIMEOUT'
+    ) {
+      window.dispatchEvent(new CustomEvent(SESSION_TIMEOUT_EVENT))
     }
     throw new ApiError(res.status, message, data)
   }

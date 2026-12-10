@@ -14,6 +14,8 @@ const TasksPage = lazy(() => import('@/pages/TasksPage'))
 const SalesContractsPage = lazy(() => import('@/pages/SalesContractsPage'))
 const IndentsPage = lazy(() => import('@/pages/IndentsPage'))
 const ShipmentsPage = lazy(() => import('@/pages/ShipmentsPage'))
+const BrokersPage = lazy(() => import('@/pages/BrokersPage'))
+const LetterOfCreditPage = lazy(() => import('@/pages/LetterOfCreditPage'))
 const InvoicesPage = lazy(() => import('@/pages/InvoicesPage'))
 const CommissionsPage = lazy(() => import('@/pages/CommissionsPage'))
 const MailPage = lazy(() => import('@/pages/MailPage'))
@@ -51,6 +53,8 @@ export default function App() {
         <Route path="sales-contracts" element={guard(<SalesContractsPage />, 'quotes')} />
         <Route path="indents" element={guard(<IndentsPage />, 'quotes')} />
         <Route path="shipments" element={guard(<ShipmentsPage />, 'quotes')} />
+        <Route path="brokers" element={guard(<BrokersPage />, 'quotes')} />
+        <Route path="letters-of-credit" element={guard(<LetterOfCreditPage />, 'quotes')} />
         <Route path="invoices" element={guard(<InvoicesPage />, 'quotes')} />
         <Route path="commissions" element={guard(<CommissionsPage />, 'quotes')} />
         <Route path="mail" element={guard(<MailPage />, 'mail')} />

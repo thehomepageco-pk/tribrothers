@@ -4,11 +4,13 @@ import {
   useContext,
   useEffect,
   useMemo,
+  useRef,
   useState,
   type ReactNode,
 } from 'react'
 import { useLocation } from 'react-router-dom'
 import { api } from '@/api/client'
+import { useSessionTimeout, DEFAULT_SESSION_TIMEOUT_MINUTES } from '@/hooks/useSessionTimeout'
 import { pageKeyFromPath, permissionForPageKey } from '@/lib/accessScope'
 import type { AuthUser, Permissions } from '@/types'
 
@@ -56,12 +58,32 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const location = useLocation()
   const [user, setUser] = useState<AuthUser | null>(null)
   const [loading, setLoading] = useState(true)
+  const [sessionTimeoutMinutes, setSessionTimeoutMinutes] = useState(DEFAULT_SESSION_TIMEOUT_MINUTES)
+  const wasAuthenticated = useRef(false)
+  const expiring = useRef(false)
+
+  /** Inactivity / server-side session expiry: end the session and do a full reload onto /login. */
+  const expireSession = useCallback(async () => {
+    if (expiring.current) return
+    expiring.current = true
+    try {
+      await fetch('/logout', { method: 'POST', credentials: 'same-origin' })
+    } catch {
+      /* session is gone or unreachable — redirect anyway */
+    } finally {
+      wasAuthenticated.current = false
+      setUser({ authenticated: false })
+      window.location.href = '/login'
+    }
+  }, [])
 
   const refresh = useCallback(async () => {
     try {
       const raw = await withTimeout(
         api<
           AuthUser & {
+            code?: string
+            sessionTimeoutMinutes?: number
             user?: {
               id?: string
               userId?: string
@@ -95,6 +117,13 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         role: nestedAny?.role ?? raw.role,
         permissions: nestedAny?.permissions ?? raw.permissions,
       }
+      const minutes = Number(raw.sessionTimeoutMinutes)
+      if (Number.isFinite(minutes) && minutes > 0) setSessionTimeoutMinutes(minutes)
+      if (!data.authenticated && raw.code === 'SESSION_TIMEOUT' && wasAuthenticated.current) {
+        void expireSession()
+        return null
+      }
+      wasAuthenticated.current = data.authenticated
       setUser(data)
       return data
     } catch {
@@ -103,11 +132,17 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     } finally {
       setLoading(false)
     }
-  }, [])
+  }, [expireSession])
 
   useEffect(() => {
     void refresh()
   }, [refresh])
+
+  useSessionTimeout({
+    enabled: Boolean(user?.authenticated),
+    timeoutMinutes: sessionTimeoutMinutes,
+    onExpire: expireSession,
+  })
 
   // Keep timed access in sync; when the window ends, drop privileges client-side promptly.
   useEffect(() => {
@@ -169,6 +204,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     try {
       await api('/logout', { method: 'POST' })
     } finally {
+      wasAuthenticated.current = false
       setUser({ authenticated: false })
     }
   }, [])

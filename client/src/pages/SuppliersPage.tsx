@@ -10,7 +10,9 @@ import {
   type DraftProductLink,
 } from '@/components/EntityLinkDrafts'
 import { EntityImportPanel } from '@/components/EntityImportPanel'
+import { QuickCreateModal } from '@/components/QuickCreateModal'
 import { RowActionsMenu } from '@/components/RowActionsMenu'
+import { SupplierLinkEditModal, type PriceHistoryEntry } from '@/components/SupplierLinkEditModal'
 import { Info } from '@/components/ui/Info'
 import { Modal } from '@/components/ui/Modal'
 import { SortTh } from '@/components/ui/SortTh'
@@ -47,6 +49,7 @@ type ProductLink = {
   productInfoFile?: string
   packingImage?: string
   lastUpdated?: string
+  priceHistory?: PriceHistoryEntry[]
 }
 
 type FormState = {
@@ -876,8 +879,7 @@ function SupplierDetail({
   const [busy, setBusy] = useState(false)
 
   const [editLink, setEditLink] = useState<ProductLink | null>(null)
-  const [editForm, setEditForm] = useState<LinkForm>(EMPTY_LINK)
-  const [editInfoFile, setEditInfoFile] = useState<File | null>(null)
+  const [quickProduct, setQuickProduct] = useState(false)
 
   useEffect(() => {
     setSupplier(initial)
@@ -963,29 +965,6 @@ function SupplierDetail({
 
   function openEditLink(l: ProductLink) {
     setEditLink(l)
-    setEditInfoFile(null)
-    setEditForm({
-      supplierPrice: l.supplierPrice != null ? String(l.supplierPrice) : '',
-      currency: l.currency || 'USD',
-      MOQ: l.MOQ || '',
-      leadTime: l.leadTime || '',
-      notes: l.notes || '',
-    })
-  }
-
-  async function saveEditLink() {
-    if (!editLink) return
-    setBusy(true)
-    try {
-      await apiForm(`/api/supplier-products/${editLink._id}`, linkFormData(editForm, editInfoFile), 'PUT')
-      toast('Link updated', 'success')
-      setEditLink(null)
-      await loadLinks()
-    } catch (err) {
-      toast(errorMessage(err, 'Could not update link'), 'error')
-    } finally {
-      setBusy(false)
-    }
   }
 
   async function removeLink(l: ProductLink) {
@@ -1149,15 +1128,20 @@ function SupplierDetail({
             <div className="form-grid">
               <div className="field span-2">
                 <label>Product</label>
-                <SearchableSelect
-                  placeholder="Select product…"
-                  searchPlaceholder="Search products…"
-                  value={addProduct}
-                  onChange={setAddProduct}
-                  options={products
-                    .filter((p) => !linkedIds.has(p._id))
-                    .map((p) => ({ value: p._id, label: p.name || p._id }))}
-                />
+                <div className="select-with-new">
+                  <SearchableSelect
+                    placeholder="Select product…"
+                    searchPlaceholder="Search products…"
+                    value={addProduct}
+                    onChange={setAddProduct}
+                    options={products
+                      .filter((p) => !linkedIds.has(p._id))
+                      .map((p) => ({ value: p._id, label: p.name || p._id }))}
+                  />
+                  <button type="button" className="action-btn" onClick={() => setQuickProduct(true)}>
+                    + New product
+                  </button>
+                </div>
               </div>
               <LinkFields form={addForm} onChange={setAddForm} />
               <div className="field span-2">
@@ -1175,33 +1159,25 @@ function SupplierDetail({
       </div>
 
       {editLink && (
-        <Modal
+        <SupplierLinkEditModal
+          link={editLink}
           title={`Edit link — ${nameOf(editLink.productId)}`}
-          onClose={() => !busy && setEditLink(null)}
-          footer={
-            <>
-              <button type="button" className="action-btn" disabled={busy} onClick={() => setEditLink(null)}>
-                Cancel
-              </button>
-              <button type="button" className="btn" disabled={busy} onClick={() => void saveEditLink()}>
-                {busy ? 'Saving…' : 'Save link'}
-              </button>
-            </>
-          }
-        >
-          <div className="form-grid">
-            <LinkFields form={editForm} onChange={setEditForm} />
-            <div className="field span-2">
-              <label>Replace product info file</label>
-              <input type="file" onChange={(e) => setEditInfoFile(e.target.files?.[0] || null)} />
-              {editLink.productInfoFile && (
-                <a href={uploadUrl(editLink.productInfoFile)} target="_blank" rel="noreferrer" style={{ color: 'var(--accent)', fontSize: 12 }}>
-                  Current: {displayFileName(editLink.productInfoFile)}
-                </a>
-              )}
-            </div>
-          </div>
-        </Modal>
+          allowInfoFile
+          onClose={() => setEditLink(null)}
+          onSaved={loadLinks}
+        />
+      )}
+
+      {quickProduct && (
+        <QuickCreateModal
+          type="product"
+          onClose={() => setQuickProduct(false)}
+          onCreated={(entity) => {
+            const p = entity as Product
+            setProducts((prev) => [...prev.filter((x) => x._id !== p._id), p])
+            setAddProduct(p._id)
+          }}
+        />
       )}
     </Modal>
   )

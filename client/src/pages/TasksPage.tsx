@@ -3,6 +3,8 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useSearchParams } from 'react-router-dom'
 import { api } from '@/api/client'
 import { RowActionsMenu } from '@/components/RowActionsMenu'
+import { TaskChat } from '@/components/TaskChat'
+import { Modal } from '@/components/ui/Modal'
 import { useAuth } from '@/context/AuthContext'
 import { useToast } from '@/context/ToastContext'
 import { formatDate, toDateInput } from '@/lib/utils'
@@ -36,6 +38,7 @@ export default function TasksPage() {
   const [editing, setEditing] = useState<Task | null>(null)
   const [form, setForm] = useState(blank)
   const [search, setSearch] = useState('')
+  const [chatTask, setChatTask] = useState<Task | null>(null)
 
   useEffect(() => {
     document.title = 'Tasks | TRI Dashboard'
@@ -264,6 +267,12 @@ export default function TasksPage() {
             ) : null}
           </div>
         </form>
+        {editing ? (
+          <div className="panel" style={{ marginTop: 16, marginBottom: 0 }}>
+            <div className="panel-title">Internal discussion</div>
+            <TaskChat taskId={editing._id} />
+          </div>
+        ) : null}
       </div>
 
       <div className="products-toolbar">
@@ -317,6 +326,10 @@ export default function TasksPage() {
                     <RowActionsMenu
                       items={[
                         {
+                          label: 'Discussion',
+                          onClick: () => setChatTask(t),
+                        },
+                        {
                           label: 'Mark completed',
                           onClick: () => statusMut.mutate({ id: t._id, status: 'Done' }),
                           hidden: t.status === 'Done' || t.status === 'Cancelled',
@@ -348,6 +361,18 @@ export default function TasksPage() {
           </tbody>
         </table>
       </div>
+
+      {chatTask ? (
+        <Modal title={`Discussion — ${chatTask.title || 'Task'}`} onClose={() => setChatTask(null)}>
+          <p className="form-hint" style={{ marginTop: 0 }}>
+            Status: {chatTask.status || 'Todo'}
+            {chatTask.assignee && typeof chatTask.assignee === 'object'
+              ? ` · Assigned to ${chatTask.assignee.displayName || chatTask.assignee.username}`
+              : ''}
+          </p>
+          <TaskChat taskId={chatTask._id} />
+        </Modal>
+      ) : null}
     </>
   )
 }

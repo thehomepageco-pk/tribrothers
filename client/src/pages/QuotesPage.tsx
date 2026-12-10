@@ -37,12 +37,13 @@ type QuotationRow = {
   client?: Client | string | null
   supplierProduct?: SupplierProductLink | string | null
   offer?: OfferRow | string | null
-  baseCost?: number | null
-  margin?: number | null
   finalPrice?: number | null
   price?: number | null
   hsCode?: string
   duties?: string
+  importDuty?: number | null
+  incomeTax?: number | null
+  salesTax?: number | null
   notes?: string
   createdAt?: string
 }
@@ -50,13 +51,39 @@ type QuotationRow = {
 type QForm = {
   productId: string
   clientIds: string[]
-  supplierProductId: string
   offerId: string
-  baseCost: string
   finalPrice: string
   hsCode: string
-  duties: string
+  importDuty: string
+  incomeTax: string
+  salesTax: string
+  notes: string
   sendEmail: boolean
+}
+
+type TaxKey = 'importDuty' | 'incomeTax' | 'salesTax'
+
+const TAX_FIELDS: Array<{ key: TaxKey; label: string }> = [
+  { key: 'importDuty', label: 'Import Duty (%)' },
+  { key: 'incomeTax', label: 'Income Tax (%)' },
+  { key: 'salesTax', label: 'Sales Tax (%)' },
+]
+
+function taxInput(value: unknown): string {
+  return value == null || value === '' ? '' : String(value)
+}
+
+function taxesFromProduct(product?: Product): Pick<QForm, TaxKey> {
+  return {
+    importDuty: taxInput(product?.importDuty),
+    incomeTax: taxInput(product?.incomeTax),
+    salesTax: taxInput(product?.salesTax),
+  }
+}
+
+function taxPayload(value: string): number | null {
+  const n = toNumber(value)
+  return n == null ? null : n
 }
 
 type OForm = {
@@ -86,12 +113,13 @@ type NcForm = {
 const EMPTY_Q: QForm = {
   productId: '',
   clientIds: [],
-  supplierProductId: '',
   offerId: '',
-  baseCost: '',
   finalPrice: '',
   hsCode: '',
-  duties: '',
+  importDuty: '',
+  incomeTax: '',
+  salesTax: '',
+  notes: '',
   sendEmail: true,
 }
 
@@ -133,15 +161,6 @@ const IconClose = () => (
   </span>
 )
 
-function calcMarginDisplay(baseCost: string, finalPrice: string): string {
-  const base = parseFloat(baseCost)
-  const final = parseFloat(finalPrice)
-  if (!isNaN(base) && base > 0 && !isNaN(final)) {
-    return (((final - base) / base) * 100).toFixed(2) + '%'
-  }
-  return ''
-}
-
 export default function QuotesPage() {
   useEffect(() => {
     document.title = 'Quotations & Offers | TRI Dashboard'
@@ -165,7 +184,6 @@ export default function QuotesPage() {
 
   const [qOpen, setQOpen] = useState(false)
   const [qForm, setQForm] = useState<QForm>(EMPTY_Q)
-  const [spLinks, setSpLinks] = useState<SupplierProductLink[]>([])
   const [clientSearch, setClientSearch] = useState('')
   const [qSaving, setQSaving] = useState(false)
 
@@ -180,11 +198,12 @@ export default function QuotesPage() {
   // inline row edit state
   const [qEditId, setQEditId] = useState<string | null>(null)
   const [qEditDraft, setQEditDraft] = useState({
-    baseCost: '',
-    margin: '',
     finalPrice: '',
     hsCode: '',
-    duties: '',
+    importDuty: '',
+    incomeTax: '',
+    salesTax: '',
+    notes: '',
   })
   const [oEditId, setOEditId] = useState<string | null>(null)
   const [oEditDraft, setOEditDraft] = useState({ notes: '', receivedPrice: '' })
@@ -229,24 +248,6 @@ export default function QuotesPage() {
 
   const productMap = useMemo(() => new Map(products.map((p) => [p._id, p])), [products])
 
-  useEffect(() => {
-    if (!qOpen || !qForm.productId) {
-      setSpLinks([])
-      return
-    }
-    let cancelled = false
-    api<SupplierProductLink[]>(`/api/supplier-products?productId=${encodeURIComponent(qForm.productId)}`)
-      .then((data) => {
-        if (!cancelled) setSpLinks(Array.isArray(data) ? data : [])
-      })
-      .catch(() => {
-        if (!cancelled) setSpLinks([])
-      })
-    return () => {
-      cancelled = true
-    }
-  }, [qOpen, qForm.productId])
-
   const offersForProduct = useMemo(
     () => offers.filter((o) => !qForm.productId || idOf(o.product) === qForm.productId),
     [offers, qForm.productId],
@@ -258,6 +259,7 @@ export default function QuotesPage() {
       setQForm({
         ...EMPTY_Q,
         hsCode: product?.hsCode || '',
+        ...taxesFromProduct(product),
         sendEmail: canEmail,
         ...prefill,
       })
@@ -283,8 +285,6 @@ export default function QuotesPage() {
         if (offer) {
           prefill.offerId = offerId
           prefill.productId = idOf(offer.product)
-          prefill.supplierProductId = idOf(offer.supplierProduct)
-          if (offer.receivedPrice != null) prefill.baseCost = String(offer.receivedPrice)
         }
       }
       openQuoteCreate(prefill)
@@ -299,20 +299,14 @@ export default function QuotesPage() {
     setQForm((f) => ({
       ...f,
       productId,
-      supplierProductId: '',
       offerId: '',
       hsCode: product?.hsCode || f.hsCode,
+      ...taxesFromProduct(product),
     }))
   }
 
   function onOfferChange(id: string) {
-    const offer = offers.find((o) => o._id === id)
-    setQForm((f) => {
-      const next = { ...f, offerId: id }
-      if (offer?.receivedPrice != null) next.baseCost = String(offer.receivedPrice)
-      else if (!id) next.baseCost = ''
-      return next
-    })
+    setQForm((f) => ({ ...f, offerId: id }))
   }
 
   function toggleClient(id: string) {
@@ -341,8 +335,6 @@ export default function QuotesPage() {
     }))
   }
 
-  const marginDisplay = calcMarginDisplay(qForm.baseCost, qForm.finalPrice)
-
   async function onQuoteSubmit(e: FormEvent) {
     e.preventDefault()
     if (!canEdit) return
@@ -351,7 +343,7 @@ export default function QuotesPage() {
     if (!qForm.clientIds.length) return toast('Select at least one client', 'error')
     if (finalPrice == null) return toast('Final price is required', 'error')
 
-    const marginNum = marginDisplay ? parseFloat(marginDisplay.replace('%', '')) : undefined
+    const linkedOffer = qForm.offerId ? offers.find((o) => o._id === qForm.offerId) : undefined
 
     setQSaving(true)
     try {
@@ -360,20 +352,20 @@ export default function QuotesPage() {
         body: JSON.stringify({
           productId: qForm.productId,
           clientIds: qForm.clientIds,
-          supplierProductId: qForm.supplierProductId || undefined,
+          supplierProductId: (linkedOffer && idOf(linkedOffer.supplierProduct)) || undefined,
           offerId: qForm.offerId || undefined,
-          baseCost: qForm.baseCost === '' ? undefined : Number(qForm.baseCost),
-          margin: marginNum,
           finalPrice,
           hsCode: qForm.hsCode.trim() || undefined,
-          duties: qForm.duties.trim() || undefined,
+          importDuty: taxPayload(qForm.importDuty),
+          incomeTax: taxPayload(qForm.incomeTax),
+          salesTax: taxPayload(qForm.salesTax),
+          notes: qForm.notes.trim() || undefined,
           sendEmail: canEmail && qForm.sendEmail,
         }),
       })
       toast(res?.message?.replace(/^✅\s*/, '') || 'Quotation(s) created', 'success')
       setQForm({ ...EMPTY_Q, sendEmail: canEmail })
       setClientSearch('')
-      setSpLinks([])
       setQOpen(false)
       await loadAll()
     } catch (err) {
@@ -388,13 +380,12 @@ export default function QuotesPage() {
       await api(`/api/quotations/${id}`, {
         method: 'PUT',
         body: JSON.stringify({
-          baseCost: qEditDraft.baseCost ? parseFloat(qEditDraft.baseCost) : undefined,
-          margin: qEditDraft.margin
-            ? parseFloat(String(qEditDraft.margin).replace('%', ''))
-            : undefined,
           finalPrice: parseFloat(qEditDraft.finalPrice) || 0,
           hsCode: qEditDraft.hsCode || undefined,
-          duties: qEditDraft.duties || undefined,
+          importDuty: taxPayload(qEditDraft.importDuty.replace('%', '')),
+          incomeTax: taxPayload(qEditDraft.incomeTax.replace('%', '')),
+          salesTax: taxPayload(qEditDraft.salesTax.replace('%', '')),
+          notes: qEditDraft.notes.trim(),
         }),
       })
       toast('Quotation updated', 'success')
@@ -576,6 +567,7 @@ export default function QuotesPage() {
             nameOf(q.client),
             q.hsCode,
             q.duties,
+            q.notes,
             nameOf(typeof q.offer === 'object' ? q.offer?.supplier : null),
           ],
           search,
@@ -755,46 +747,22 @@ export default function QuotesPage() {
               </div>
             </div>
             <div className="form-row quote-row-pricing">
+              {TAX_FIELDS.map((t) => (
+                <div key={t.key}>
+                  <label htmlFor={`quotation-${t.key}`}>{t.label}</label>
+                  <input
+                    type="number"
+                    id={`quotation-${t.key}`}
+                    step="any"
+                    min={0}
+                    placeholder={qForm.productId ? 'Not set on product' : 'Select a product'}
+                    value={qForm[t.key]}
+                    onChange={(e) => setQForm({ ...qForm, [t.key]: e.target.value })}
+                  />
+                </div>
+              ))}
               <div>
-                <label>Supplier–Product (optional cost reference)</label>
-                <select
-                  id="quotationSupplierProduct"
-                  value={qForm.supplierProductId}
-                  onChange={(e) => {
-                    const id = e.target.value
-                    const link = spLinks.find((l) => l._id === id)
-                    setQForm((f) => ({
-                      ...f,
-                      supplierProductId: id,
-                      baseCost:
-                        link?.supplierPrice != null && !f.baseCost
-                          ? String(link.supplierPrice)
-                          : f.baseCost,
-                    }))
-                  }}
-                  disabled={!qForm.productId}
-                >
-                  <option value="">None</option>
-                  {spLinks.map((l) => (
-                    <option key={l._id} value={l._id}>
-                      {nameOf(l.supplierId)} – {l.supplierPrice ?? ''} {l.currency || ''}
-                    </option>
-                  ))}
-                </select>
-              </div>
-              <div>
-                <label>Base cost (reference)</label>
-                <input
-                  type="number"
-                  id="quotationBaseCost"
-                  step="0.01"
-                  placeholder="Optional"
-                  value={qForm.baseCost}
-                  onChange={(e) => setQForm({ ...qForm, baseCost: e.target.value })}
-                />
-              </div>
-              <div>
-                <label>Final price</label>
+                <label htmlFor="quotationFinalPrice">Final price</label>
                 <input
                   type="number"
                   id="quotationFinalPrice"
@@ -804,21 +772,13 @@ export default function QuotesPage() {
                   onChange={(e) => setQForm({ ...qForm, finalPrice: e.target.value })}
                 />
               </div>
-              <div>
-                <label>Margin (%) – auto-calculated</label>
-                <input
-                  type="text"
-                  id="quotationMargin"
-                  readOnly
-                  placeholder="—"
-                  className="input-readonly"
-                  value={marginDisplay}
-                />
-              </div>
             </div>
+            <small style={{ color: '#888', display: 'block', margin: '-4px 0 12px' }}>
+              Duty and tax rates are pre-filled from the product record — adjust if needed for this quotation.
+            </small>
             <div className="form-row quote-row-meta">
               <div>
-                <label>HS Code</label>
+                <label htmlFor="quotationHsCode">HS Code</label>
                 <input
                   type="text"
                   id="quotationHsCode"
@@ -827,14 +787,14 @@ export default function QuotesPage() {
                   onChange={(e) => setQForm({ ...qForm, hsCode: e.target.value })}
                 />
               </div>
-              <div>
-                <label>Duties</label>
-                <input
-                  type="text"
-                  id="quotationDuties"
-                  placeholder="e.g. Import 5%, Sales 10%"
-                  value={qForm.duties}
-                  onChange={(e) => setQForm({ ...qForm, duties: e.target.value })}
+              <div style={{ gridColumn: 'span 2' }}>
+                <label htmlFor="quotationNotes">Notes</label>
+                <textarea
+                  id="quotationNotes"
+                  rows={2}
+                  placeholder="Optional notes for this quotation"
+                  value={qForm.notes}
+                  onChange={(e) => setQForm({ ...qForm, notes: e.target.value })}
                 />
               </div>
             </div>
@@ -861,11 +821,12 @@ export default function QuotesPage() {
               <tr>
                 <th>Product</th>
                 <th>Client</th>
-                <th>Base cost</th>
-                <th>Margin</th>
                 <th>Final price</th>
+                <th>Import duty</th>
+                <th>Income tax</th>
+                <th>Sales tax</th>
                 <th>HS Code</th>
-                <th>Duties</th>
+                <th>Notes</th>
                 <th>Linked offer</th>
                 <th>Created At</th>
                 <th>Actions</th>
@@ -874,99 +835,45 @@ export default function QuotesPage() {
             <tbody id="quotationsTableBody">
               {loading ? (
                 <tr>
-                  <td colSpan={10}>Loading…</td>
+                  <td colSpan={11}>Loading…</td>
                 </tr>
               ) : filteredQuotes.length === 0 ? (
                 <tr>
-                  <td colSpan={10}>{quotations.length === 0 ? 'No quotations yet.' : 'No match.'}</td>
+                  <td colSpan={11}>{quotations.length === 0 ? 'No quotations yet.' : 'No match.'}</td>
                 </tr>
               ) : (
                 filteredQuotes.map((q) => {
                   const editing = qEditId === q._id
                   const offer = typeof q.offer === 'object' ? q.offer : null
                   const fp = q.finalPrice ?? q.price
+                  const editableCell = (field: keyof typeof qEditDraft, display: string) => (
+                    <td
+                      contentEditable={editing}
+                      suppressContentEditableWarning
+                      style={
+                        editing
+                          ? { backgroundColor: 'var(--bg-input)', color: 'var(--text-primary)' }
+                          : undefined
+                      }
+                      onBlur={(e) =>
+                        editing &&
+                        setQEditDraft((d) => ({ ...d, [field]: e.currentTarget.textContent || '' }))
+                      }
+                    >
+                      {editing ? qEditDraft[field] : display}
+                    </td>
+                  )
+                  const pct = (v?: number | null) => (v != null ? `${v}%` : '')
                   return (
                     <tr key={q._id}>
                       <td>{nameOf(q.product)}</td>
                       <td>{nameOf(q.client)}</td>
-                      <td
-                        contentEditable={editing}
-                        suppressContentEditableWarning
-                        style={
-                          editing
-                            ? { backgroundColor: 'var(--bg-input)', color: 'var(--text-primary)' }
-                            : undefined
-                        }
-                        onBlur={(e) =>
-                          editing &&
-                          setQEditDraft((d) => ({ ...d, baseCost: e.currentTarget.textContent || '' }))
-                        }
-                      >
-                        {editing ? qEditDraft.baseCost : (q.baseCost ?? '')}
-                      </td>
-                      <td
-                        contentEditable={editing}
-                        suppressContentEditableWarning
-                        style={
-                          editing
-                            ? { backgroundColor: 'var(--bg-input)', color: 'var(--text-primary)' }
-                            : undefined
-                        }
-                        onBlur={(e) =>
-                          editing &&
-                          setQEditDraft((d) => ({ ...d, margin: e.currentTarget.textContent || '' }))
-                        }
-                      >
-                        {editing ? qEditDraft.margin : (q.margin ?? '')}
-                      </td>
-                      <td
-                        contentEditable={editing}
-                        suppressContentEditableWarning
-                        style={
-                          editing
-                            ? { backgroundColor: 'var(--bg-input)', color: 'var(--text-primary)' }
-                            : undefined
-                        }
-                        onBlur={(e) =>
-                          editing &&
-                          setQEditDraft((d) => ({
-                            ...d,
-                            finalPrice: e.currentTarget.textContent || '',
-                          }))
-                        }
-                      >
-                        {editing ? qEditDraft.finalPrice : (fp ?? '')}
-                      </td>
-                      <td
-                        contentEditable={editing}
-                        suppressContentEditableWarning
-                        style={
-                          editing
-                            ? { backgroundColor: 'var(--bg-input)', color: 'var(--text-primary)' }
-                            : undefined
-                        }
-                        onBlur={(e) =>
-                          editing &&
-                          setQEditDraft((d) => ({ ...d, hsCode: e.currentTarget.textContent || '' }))
-                        }
-                      >
-                        {editing ? qEditDraft.hsCode : q.hsCode || ''}
-                      </td>
-                      <td
-                        contentEditable={editing}
-                        suppressContentEditableWarning
-                        style={
-                          editing
-                            ? { backgroundColor: 'var(--bg-input)', color: 'var(--text-primary)' }
-                            : undefined
-                        }
-                        onBlur={(e) =>
-                          editing &&
-                          setQEditDraft((d) => ({ ...d, duties: e.currentTarget.textContent || '' }))
-                        }
-                      >
-                        {editing ? qEditDraft.duties : q.duties || ''}
-                      </td>
+                      {editableCell('finalPrice', fp != null ? String(fp) : '')}
+                      {editableCell('importDuty', pct(q.importDuty))}
+                      {editableCell('incomeTax', pct(q.incomeTax))}
+                      {editableCell('salesTax', pct(q.salesTax))}
+                      {editableCell('hsCode', q.hsCode || '')}
+                      {editableCell('notes', q.notes || q.duties || '')}
                       <td>{offer ? nameOf(offer.supplier) || 'Offer' : ''}</td>
                       <td>{q.createdAt ? new Date(q.createdAt).toLocaleString() : ''}</td>
                       <td className="table-actions-cell">
@@ -991,11 +898,12 @@ export default function QuotesPage() {
                                 onClick: () => {
                                   setQEditId(q._id)
                                   setQEditDraft({
-                                    baseCost: q.baseCost != null ? String(q.baseCost) : '',
-                                    margin: q.margin != null ? String(q.margin) : '',
                                     finalPrice: fp != null ? String(fp) : '',
                                     hsCode: q.hsCode || '',
-                                    duties: q.duties || '',
+                                    importDuty: taxInput(q.importDuty),
+                                    incomeTax: taxInput(q.incomeTax),
+                                    salesTax: taxInput(q.salesTax),
+                                    notes: q.notes || '',
                                   })
                                 },
                               },

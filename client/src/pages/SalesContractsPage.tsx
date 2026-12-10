@@ -285,6 +285,14 @@ export default function SalesContractsPage() {
     setContractFile(null)
     setRemoveFile(false)
     setModalOpen(true)
+    api<{ contractNumber?: string }>('/api/sales-contracts/next-number')
+      .then((res) => {
+        const next = res?.contractNumber
+        if (next) setForm((f) => (f.contractNumber.trim() ? f : { ...f, contractNumber: next }))
+      })
+      .catch(() => {
+        /* number stays editable — user can type one */
+      })
   }, [])
 
   const openEdit = useCallback(
@@ -419,6 +427,21 @@ export default function SalesContractsPage() {
     if (!form.originCountry.trim()) return toast('Origin country is required.', 'error')
     if (!form.contractNumber.trim()) return toast('Contract number is required.', 'error')
     if (!form.contractDate) return toast('Contract date is required.', 'error')
+    if (Number.isNaN(new Date(form.contractDate).getTime())) return toast('Contract date is not a valid date.', 'error')
+    if (!form.shipmentType) return toast('Select a shipment type (FCL, LCL or Bulk).', 'error')
+    if (!form.priceCurrency.trim()) return toast('Select a price currency.', 'error')
+    if (!lines.length) return toast('Add at least one product line.', 'error')
+    for (let i = 0; i < lines.length; i++) {
+      const l = lines[i]
+      const label = lines.length > 1 ? `Product line ${i + 1}` : 'Product line'
+      if (!l.productId) return toast(`${label}: select a product.`, 'error')
+      if (!(toNum(l.quantity) > 0)) return toast(`${label}: enter a quantity greater than 0.`, 'error')
+      if (l.price === '' || !(toNum(l.price) > 0)) {
+        return toast(`${label}: enter a unit price greater than 0.`, 'error')
+      }
+    }
+    if (!form.contractTerms) return toast('Select the sales contract terms.', 'error')
+    if (!form.paymentTerms) return toast('Select the payment terms.', 'error')
     if (!form.deliveryTime.trim()) return toast('Delivery time is required.', 'error')
     if (form.contractTerms === 'Custom' && !form.contractTermsCustom.trim()) {
       return toast('Enter custom sales contract terms.', 'error')
@@ -430,11 +453,6 @@ export default function SalesContractsPage() {
       const days = parseInt(form.cadDays, 10)
       if (!days || days < 1) return toast('Enter the number of days for CAD payment terms.', 'error')
     }
-    const badLine = lines.some(
-      (l) => !l.productId || !(toNum(l.quantity) > 0) || l.price === '' || toNum(l.price) < 0,
-    )
-    if (badLine) return toast('Complete all product lines (product, quantity, price).', 'error')
-
     const fd = new FormData()
     fd.append('supplierId', form.supplierId)
     fd.append('originCountry', form.originCountry.trim())
@@ -702,7 +720,7 @@ export default function SalesContractsPage() {
         <h2 style={{ marginBottom: 12 }} id="scFormTitle">
           {editing ? 'Edit sales contract' : 'Create sales contract'}
         </h2>
-        <form id="salesContractForm" encType="multipart/form-data" onSubmit={handleSubmit}>
+        <form id="salesContractForm" encType="multipart/form-data" noValidate onSubmit={handleSubmit}>
           <div className="sc-form-row">
             <div>
               <label htmlFor="scSupplier">Supplier *</label>
