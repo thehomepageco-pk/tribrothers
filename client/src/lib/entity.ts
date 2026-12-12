@@ -10,6 +10,32 @@ export function unwrapList<T>(data: unknown): T[] {
 }
 
 export function errorMessage(err: unknown, fallback = 'Something went wrong') {
+  if (err && typeof err === 'object' && 'status' in err) {
+    const status = Number((err as { status?: number }).status)
+    const msg =
+      err instanceof Error && err.message
+        ? err.message
+        : fallback
+    if (status === 409) {
+      return msg.includes('already') || msg.includes('exists')
+        ? msg
+        : `${msg} A matching record may already exist — search for it or use a different name.`
+    }
+    if (status === 413) {
+      return 'The file is too large to upload. Use a file under 10 MB.'
+    }
+    if (status === 415) {
+      return 'That file type is not supported. Use PDF, Office, image, CSV, or text files.'
+    }
+    if (status === 400 && msg) return msg
+    if (status === 404) return msg || 'The record was not found. It may have been deleted.'
+    if (status >= 500) {
+      return msg && msg !== 'Request failed'
+        ? msg
+        : 'A server error occurred. Please try again in a moment.'
+    }
+    if (msg) return msg
+  }
   if (err instanceof Error && err.message) return err.message
   return fallback
 }

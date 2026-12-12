@@ -16,6 +16,7 @@ import { Info } from '@/components/ui/Info'
 import { Modal } from '@/components/ui/Modal'
 import { SortTh } from '@/components/ui/SortTh'
 import { useAuth } from '@/context/AuthContext'
+import { useConfirm } from '@/context/ConfirmContext'
 import { useToast } from '@/context/ToastContext'
 import { useSort } from '@/hooks/useSort'
 import { useSelection } from '@/hooks/useSelection'
@@ -112,6 +113,7 @@ function formFromClient(c: Client): FormState {
 export default function ClientsPage() {
   const { canEdit, canDelete, canEmail } = useAuth()
   const { toast } = useToast()
+  const { confirm } = useConfirm()
   const [searchParams, setSearchParams] = useSearchParams()
 
   const [clients, setClients] = useState<Client[]>([])
@@ -216,7 +218,12 @@ export default function ClientsPage() {
 
   async function deleteSelected() {
     if (!selection.count || bulkDeleting) return
-    if (!window.confirm(`Delete ${selection.count} selected client(s)? This cannot be undone.`)) return
+    if (!(await confirm({
+      title: 'Delete clients?',
+      message: `Delete ${selection.count} selected client(s)? This cannot be undone.`,
+      confirmLabel: 'Yes, Delete',
+      tone: 'danger',
+    }))) return
     setBulkDeleting(true)
     try {
       const res = await api<{ deleted?: number; message?: string }>('/api/clients/bulk-delete', {
@@ -350,7 +357,13 @@ export default function ClientsPage() {
           created = await apiForm<{ client?: Client }>('/api/clients', buildFormData(), 'POST')
         } catch (err) {
           if (err instanceof ApiError && err.status === 409) {
-            if (!window.confirm(`${err.message}. Create it anyway?`)) {
+            const createAnyway = await confirm({
+              title: 'Duplicate found?',
+              message: err.message,
+              confirmLabel: 'Create anyway',
+              tone: 'primary',
+            })
+            if (!createAnyway) {
               setSaving(false)
               return
             }
@@ -375,7 +388,13 @@ export default function ClientsPage() {
   }
 
   async function onDelete(c: Client) {
-    if (!window.confirm(`Delete client “${c.companyName}”? This cannot be undone.`)) return
+    if (!(await confirm({
+      title: 'Delete client?',
+      message: `Are you sure you want to delete “${c.companyName}”? This cannot be undone.`,
+      detail: 'Product links for this client will also be removed. Past quotations may still reference the name.',
+      confirmLabel: 'Yes, Delete',
+      tone: 'danger',
+    }))) return
     try {
       await api(`/api/clients/${c._id}`, { method: 'DELETE' })
       toast('Client deleted', 'success')
@@ -885,6 +904,7 @@ function ClientDetail({
 }) {
   const { canEdit, canDelete, canEmail } = useAuth()
   const { toast } = useToast()
+  const { confirm } = useConfirm()
   const [client, setClient] = useState(initial)
 
   const [links, setLinks] = useState<ProductLink[]>([])
@@ -979,7 +999,12 @@ function ClientDetail({
   }
 
   async function removeLink(l: ProductLink) {
-    if (!window.confirm(`Unlink ${nameOf(l.productId)} from this client?`)) return
+    if (!(await confirm({
+      title: 'Unlink product?',
+      message: `Unlink ${nameOf(l.productId)} from this client?`,
+      confirmLabel: 'Yes, Unlink',
+      tone: 'danger',
+    }))) return
     try {
       await api(`/api/product-clients/${l._id}`, { method: 'DELETE' })
       toast('Link removed', 'success')

@@ -3,6 +3,7 @@ import { useSearchParams } from 'react-router-dom'
 import { useUrlSearch } from '@/hooks/useUrlSearch'
 import { api } from '@/api/client'
 import { useAuth } from '@/context/AuthContext'
+import { useConfirm } from '@/context/ConfirmContext'
 import { useToast } from '@/context/ToastContext'
 import { Modal } from '@/components/ui/Modal'
 import { Field } from '@/components/ui/Field'
@@ -129,6 +130,7 @@ export default function InvoicesPage() {
 
   const { canEdit, canDelete } = useAuth()
   const { toast } = useToast()
+  const { confirm } = useConfirm()
   const [searchParams, setSearchParams] = useSearchParams()
 
   const [invoices, setInvoices] = useState<Invoice[]>([])
@@ -397,7 +399,12 @@ export default function InvoicesPage() {
   }
 
   const handleDelete = async (inv: Invoice) => {
-    if (!window.confirm(`Delete invoice ${inv.invoiceNumber || ''}? Its payments will be deleted too.`)) return
+    if (!(await confirm({
+      title: 'Delete invoice?',
+      message: `Delete invoice ${inv.invoiceNumber || ''}? Its payments will be deleted too.`,
+      confirmLabel: 'Yes, Delete',
+      tone: 'danger',
+    }))) return
     try {
       await api(`/api/invoices/${inv._id}`, { method: 'DELETE' })
       toast('Invoice deleted', 'success')
@@ -460,7 +467,12 @@ export default function InvoicesPage() {
 
   const deletePayment = async (payment: Payment) => {
     if (!payInvoice) return
-    if (!window.confirm('Delete this payment?')) return
+    if (!(await confirm({
+      title: 'Delete payment?',
+      message: 'Are you sure you want to delete this payment? This cannot be undone.',
+      confirmLabel: 'Yes, Delete',
+      tone: 'danger',
+    }))) return
     try {
       await api(`/api/payments/${payment._id}`, { method: 'DELETE' })
       toast('Payment deleted', 'success')

@@ -1,5 +1,7 @@
 import { useRef } from 'react'
+import { useToast } from '@/context/ToastContext'
 import { displayFileName, uploadUrl } from '@/lib/entity'
+import { validateUploadFiles } from '@/lib/uploads'
 
 export function DocumentManager({
   documents,
@@ -19,6 +21,7 @@ export function DocumentManager({
   title?: string
 }) {
   const inputRef = useRef<HTMLInputElement>(null)
+  const { toast } = useToast()
   const docs = (documents || []).filter(Boolean)
 
   return (
@@ -58,7 +61,7 @@ export function DocumentManager({
                         {canDelete ? (
                           <button
                             type="button"
-                            className="action-btn delete-btn"
+                            className="action-btn btn-danger"
                             disabled={uploading}
                             onClick={() => onDelete(file)}
                           >
@@ -81,20 +84,27 @@ export function DocumentManager({
             ref={inputRef}
             type="file"
             multiple
+            accept=".pdf,.doc,.docx,.xls,.xlsx,.png,.jpg,.jpeg,.gif,.webp,.txt,.csv,image/*,application/pdf"
             disabled={uploading}
             onChange={(e) => {
               const files = e.target.files
+              const checked = validateUploadFiles(files)
+              if (!checked.ok) {
+                toast(checked.error, 'error')
+                e.target.value = ''
+                return
+              }
               if (files && files.length) {
-                // Clone so clearing the input below can't empty the list we hand off.
                 const dt = new DataTransfer()
                 for (const f of Array.from(files)) dt.items.add(f)
                 onUpload(dt.files)
               }
-              // allow re-selecting the same file afterwards
               e.target.value = ''
             }}
           />
-          {uploading ? <span className="form-hint">Uploading…</span> : null}
+          {uploading ? <span className="form-hint">Uploading…</span> : (
+            <span className="form-hint">Max 10 MB per file · PDF, Office, images, CSV</span>
+          )}
         </div>
       ) : null}
     </div>

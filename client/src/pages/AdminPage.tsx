@@ -5,6 +5,7 @@ import { PageHeader } from '@/components/PageHeader'
 import { RowActionsMenu } from '@/components/RowActionsMenu'
 import { Modal } from '@/components/ui/Modal'
 import { useAuth } from '@/context/AuthContext'
+import { useConfirm } from '@/context/ConfirmContext'
 import { useToast } from '@/context/ToastContext'
 import type { AppUser, Permissions } from '@/types'
 
@@ -62,6 +63,7 @@ export default function AdminPage() {
 
   const { user: me } = useAuth()
   const { toast } = useToast()
+  const { confirm } = useConfirm()
   const qc = useQueryClient()
 
   const [form, setForm] = useState<FormState | null>(null)
@@ -245,9 +247,15 @@ export default function AdminPage() {
                             danger: true,
                             hidden: isSelf || remove.isPending,
                             onClick: () => {
-                              if (window.confirm(`Delete user "${u.username}"? This cannot be undone.`)) {
-                                remove.mutate(u._id)
-                              }
+                              void (async () => {
+                                const ok = await confirm({
+                                  title: 'Delete user?',
+                                  message: `Delete user "${u.username}"? This cannot be undone.`,
+                                  confirmLabel: 'Yes, Delete',
+                                  tone: 'danger',
+                                })
+                                if (ok) remove.mutate(u._id)
+                              })()
                             },
                           },
                         ]}

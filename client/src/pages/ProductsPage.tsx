@@ -16,6 +16,7 @@ import { Info } from '@/components/ui/Info'
 import { SearchableSelect } from '@/components/SearchableSelect'
 import { Modal } from '@/components/ui/Modal'
 import { useAuth } from '@/context/AuthContext'
+import { useConfirm } from '@/context/ConfirmContext'
 import { useToast } from '@/context/ToastContext'
 import { useSort } from '@/hooks/useSort'
 import { useSelection } from '@/hooks/useSelection'
@@ -42,6 +43,7 @@ type SupplierLink = {
   leadTime?: string
   notes?: string
   productInfoFile?: string
+  documents?: string[]
   lastUpdated?: string
   priceHistory?: PriceHistoryEntry[]
 }
@@ -100,6 +102,7 @@ function firstContactEmail(list?: ContactPerson[]) {
 export default function ProductsPage() {
   const { canEdit, canDelete } = useAuth()
   const { toast } = useToast()
+  const { confirm } = useConfirm()
   const [searchParams, setSearchParams] = useSearchParams()
 
   const [products, setProducts] = useState<Product[]>([])
@@ -196,7 +199,12 @@ export default function ProductsPage() {
 
   async function deleteSelected() {
     if (!selection.count || bulkDeleting) return
-    if (!window.confirm(`Delete ${selection.count} selected product(s)? This cannot be undone.`)) return
+    if (!(await confirm({
+      title: 'Delete products?',
+      message: `Delete ${selection.count} selected product(s)? This cannot be undone.`,
+      confirmLabel: 'Yes, Delete',
+      tone: 'danger',
+    }))) return
     setBulkDeleting(true)
     try {
       const res = await api<{ deleted?: number; message?: string }>('/api/products/bulk-delete', {
@@ -280,6 +288,7 @@ export default function ProductsPage() {
         fd.append('currency', d.currency.trim() || 'USD')
         if (d.MOQ.trim()) fd.append('MOQ', d.MOQ.trim())
         if (d.leadTime.trim()) fd.append('leadTime', d.leadTime.trim())
+        if (d.infoFile) fd.append('productInfoFile', d.infoFile)
         await apiForm<{ link?: { _id?: string } }>('/api/supplier-products', fd, 'POST')
       } catch {
         /* skip */
@@ -366,7 +375,13 @@ export default function ProductsPage() {
           created = await apiForm<{ product?: Product }>('/api/products', buildFormData(), 'POST')
         } catch (err) {
           if (err instanceof ApiError && err.status === 409) {
-            if (!window.confirm(`${err.message}. Create it anyway?`)) {
+            const createAnyway = await confirm({
+              title: 'Duplicate found?',
+              message: err.message,
+              confirmLabel: 'Create anyway',
+              tone: 'primary',
+            })
+            if (!createAnyway) {
               setSaving(false)
               return
             }
@@ -402,7 +417,13 @@ export default function ProductsPage() {
   }
 
   async function onDelete(p: Product) {
-    if (!window.confirm(`Delete product “${p.name}”? This cannot be undone.`)) return
+    if (!(await confirm({
+      title: 'Delete product?',
+      message: `Are you sure you want to delete “${p.name}”? This cannot be undone.`,
+      detail: 'Linked supplier and client associations for this product will also be removed.',
+      confirmLabel: 'Yes, Delete',
+      tone: 'danger',
+    }))) return
     try {
       await api(`/api/products/${p._id}`, { method: 'DELETE' })
       toast('Product deleted', 'success')
@@ -453,7 +474,12 @@ export default function ProductsPage() {
 
   async function formDeleteDoc(filename: string) {
     if (!editing) return
-    if (!window.confirm(`Delete ${displayFileName(filename)}?`)) return
+    if (!(await confirm({
+      title: 'Delete document?',
+      message: `Delete ${displayFileName(filename)}?`,
+      confirmLabel: 'Yes, Delete',
+      tone: 'danger',
+    }))) return
     setDocsBusy(true)
     try {
       const res = await api<{ product?: Product }>(
@@ -754,7 +780,11 @@ export default function ProductsPage() {
           </div>
 
           <div className="form-section">
-            <div className="form-section-title">Product specification documents</div>
+            <div className="form-section-title">Other documents</div>
+            <p className="form-hint">
+              General product files only. Supplier-specific specification documents are uploaded when linking a
+              supplier (saved as ProductName-SupplierName).
+            </p>
             {editing ? (
               <DocumentManager
                 title="Uploaded documents"
@@ -994,6 +1024,7 @@ function ProductDetail({
 }) {
   const { canEdit, canDelete, canEmail } = useAuth()
   const { toast } = useToast()
+  const { confirm } = useConfirm()
   const [docsBusy, setDocsBusy] = useState(false)
   const [editSupplierLink, setEditSupplierLink] = useState<SupplierLink | null>(null)
   const [quickCreate, setQuickCreate] = useState<'supplier' | 'client' | null>(null)
@@ -1014,7 +1045,12 @@ function ProductDetail({
   }
 
   async function deleteDocument(filename: string) {
-    if (!window.confirm(`Delete ${displayFileName(filename)}?`)) return
+    if (!(await confirm({
+      title: 'Delete document?',
+      message: `Delete ${displayFileName(filename)}?`,
+      confirmLabel: 'Yes, Delete',
+      tone: 'danger',
+    }))) return
     setDocsBusy(true)
     try {
       const res = await api<{ product?: Product }>(
@@ -1046,6 +1082,7 @@ function ProductDetail({
   const [supplierCurrency, setSupplierCurrency] = useState('USD')
   const [supplierPriceDate, setSupplierPriceDate] = useState(() => new Date().toISOString().slice(0, 10))
   const [supplierMOQ, setSupplierMOQ] = useState('')
+  const [supplierSpecFile, setSupplierSpecFile] = useState<File | null>(null)
   const [clientPick, setClientPick] = useState('')
   const [clientNotes, setClientNotes] = useState('')
   const [busy, setBusy] = useState(false)
@@ -1097,6 +1134,7 @@ function ProductDetail({
       }
       fd.append('currency', supplierCurrency.trim() || 'USD')
       if (supplierMOQ.trim()) fd.append('MOQ', supplierMOQ.trim())
+      if (supplierSpecFile) fd.append('productInfoFile', supplierSpecFile)
       await apiForm('/api/supplier-products', fd, 'POST')
       setSupplierPick('')
       setSupplierNotes('')
@@ -1104,6 +1142,7 @@ function ProductDetail({
       setSupplierCurrency('USD')
       setSupplierPriceDate(new Date().toISOString().slice(0, 10))
       setSupplierMOQ('')
+      setSupplierSpecFile(null)
       toast('Supplier linked', 'success')
       await loadLinks()
     } catch (err) {
@@ -1137,7 +1176,12 @@ function ProductDetail({
   }
 
   async function removeSupplierLink(id: string) {
-    if (!window.confirm('Remove this supplier link?')) return
+    if (!(await confirm({
+      title: 'Remove supplier link?',
+      message: 'Remove this supplier link?',
+      confirmLabel: 'Yes, Remove',
+      tone: 'danger',
+    }))) return
     try {
       await api(`/api/supplier-products/${id}`, { method: 'DELETE' })
       toast('Link removed', 'success')
@@ -1148,7 +1192,12 @@ function ProductDetail({
   }
 
   async function removeClientLink(id: string) {
-    if (!window.confirm('Remove this client link?')) return
+    if (!(await confirm({
+      title: 'Remove client link?',
+      message: 'Remove this client link?',
+      confirmLabel: 'Yes, Remove',
+      tone: 'danger',
+    }))) return
     try {
       await api(`/api/product-clients/${id}`, { method: 'DELETE' })
       toast('Link removed', 'success')
@@ -1207,7 +1256,7 @@ function ProductDetail({
 
       <div style={{ marginBottom: 18 }}>
         <DocumentManager
-          title="Product specification documents"
+          title="Other documents"
           documents={product.otherDocuments || []}
           canEdit={canEdit}
           canDelete={canEdit}
@@ -1215,6 +1264,9 @@ function ProductDetail({
           onUpload={(files) => void uploadDocuments(files)}
           onDelete={(filename) => void deleteDocument(filename)}
         />
+        <p className="form-hint" style={{ marginTop: 8 }}>
+          Supplier-specific product specifications are attached when linking a supplier below.
+        </p>
       </div>
 
       {loading ? (
@@ -1234,7 +1286,7 @@ function ProductDetail({
                       <th>Contact email</th>
                       <th>Price</th>
                       <th>MOQ</th>
-                      <th>Lead time</th>
+                      <th>Specification</th>
                       <th>Notes</th>
                       <th />
                     </tr>
@@ -1248,7 +1300,15 @@ function ProductDetail({
                           <td>{firstContactEmail(sup?.contactPersons) || '—'}</td>
                           <td>{formatMoney(l.supplierPrice, l.currency || 'USD')}</td>
                           <td>{l.MOQ || '—'}</td>
-                          <td>{l.leadTime || '—'}</td>
+                          <td>
+                            {l.productInfoFile ? (
+                              <a href={uploadUrl(l.productInfoFile)} target="_blank" rel="noreferrer" style={{ color: 'var(--accent)' }}>
+                                {displayFileName(l.productInfoFile)}
+                              </a>
+                            ) : (
+                              '—'
+                            )}
+                          </td>
                           <td>{l.notes || '—'}</td>
                           <td>
                             <div className="row-actions">
@@ -1342,6 +1402,16 @@ function ProductDetail({
                       value={supplierNotes}
                       onChange={(e) => setSupplierNotes(e.target.value)}
                     />
+                  </div>
+                  <div className="field span-2">
+                    <label htmlFor="pd-sup-spec">Product specification document</label>
+                    <input
+                      id="pd-sup-spec"
+                      type="file"
+                      accept=".pdf,.doc,.docx,.xls,.xlsx,.png,.jpg,.jpeg"
+                      onChange={(e) => setSupplierSpecFile(e.target.files?.[0] || null)}
+                    />
+                    <small className="form-hint">Saved as ProductName-SupplierName</small>
                   </div>
                 </div>
                 <div style={{ marginTop: 12 }}>

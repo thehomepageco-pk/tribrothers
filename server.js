@@ -1203,11 +1203,66 @@ const upload = multer({
   },
   fileFilter: (req, file, cb) => {
     if (!file.mimetype || !allowedMimeTypes.includes(file.mimetype)) {
-      return cb(new Error('Unsupported file type'), false);
+      return cb(new Error('Unsupported file type. Use PDF, Word, Excel, or an image (JPEG, PNG, GIF, WebP).'), false);
     }
     cb(null, true);
   },
 });
+
+/** Turn multer failures into JSON instead of an opaque 500. */
+function multerErrorHandler(err, req, res, next) {
+  if (!err) return next();
+  if (res.headersSent) return next(err);
+  const pathName = String(req.originalUrl || req.path || '');
+  const isImport = pathName.includes('/api/import');
+  if (err.code === 'LIMIT_FILE_SIZE') {
+    const limitLabel = isImport ? '12 MB' : '10 MB';
+    return res.status(413).json({
+      error: `File is too large. Maximum size is ${limitLabel} per file.`,
+    });
+  }
+  if (err instanceof multer.MulterError) {
+    return res.status(400).json({ error: err.message || 'Upload failed.' });
+  }
+  const msg = String(err.message || '');
+  if (msg.includes('Unsupported')) {
+    return res.status(415).json({
+      error: msg.includes('Use ')
+        ? msg
+        : 'Unsupported file type. Use PDF, Office, image, CSV, or text files.',
+    });
+  }
+  return next(err);
+}
+
+/** API errors for callers: never include a stack trace. */
+function apiErrorResponse(err, fallback = 'Something went wrong. Please try again.') {
+  if (err && (err.status === 400 || err.statusCode === 400) && err.message) {
+    return { status: 400, error: String(err.message) };
+  }
+  if (err && err.name === 'CastError') {
+    return { status: 400, error: 'That id is not valid.' };
+  }
+  if (err && err.name === 'ValidationError') {
+    const parts = Object.values(err.errors || {}).map((e) => {
+      const field = String(e.path || '');
+      if (e.kind === 'min' && /quantity/i.test(field)) return 'Quantity cannot be negative.';
+      if (e.kind === 'min' && /price/i.test(field)) return 'Price cannot be negative.';
+      if (e.kind === 'required') {
+        const label = field.split('.').pop() || 'A required field';
+        return `${label} is required.`;
+      }
+      return e.message;
+    });
+    return { status: 400, error: parts.filter(Boolean).join(' ') || 'Check the form and try again.' };
+  }
+  const msg = String((err && err.message) || '');
+  const looksLikeStack = msg.includes('\n') || /\bat\s+.+\(/.test(msg);
+  if (msg && !looksLikeStack && msg.length <= 240) {
+    return { status: 500, error: msg };
+  }
+  return { status: 500, error: fallback };
+}
 
 const productFormUpload = upload.fields([
   { name: 'packingPic', maxCount: 1 },
@@ -1258,54 +1313,72 @@ app.post('/api/me/avatar', upload.single('avatar'), async (req, res) => {
   }
 });
 
-// Sanitize for filename: [productName]-[supplierName].ext
+// Sanitize for filename parts used in rename conventions.
 function sanitizeFilenamePart(str) {
   if (!str || typeof str !== 'string') return 'file';
   return str.replace(/[^a-zA-Z0-9._-]/g, '-').replace(/-+/g, '-').replace(/^-|-$/g, '') || 'file';
 }
+/** Rename an upload to `base + ext`, appending -2/-3… if that name is already taken. */
+function renameUploadedFile(uploadsDir, oldFilename, base, ext) {
+  const extension = ext || path.extname(oldFilename) || '';
+  let candidate = base + extension;
+  let n = 2;
+  while (fs.existsSync(path.join(uploadsDir, candidate)) && candidate !== oldFilename) {
+    candidate = `${base}-${n}${extension}`;
+    n += 1;
+  }
+  const oldPath = path.join(uploadsDir, oldFilename);
+  const newPath = path.join(uploadsDir, candidate);
+  if (fs.existsSync(oldPath) && oldFilename !== candidate) {
+    fs.renameSync(oldPath, newPath);
+  }
+  return candidate;
+}
+/** Product↔supplier specification: [ProductName]-[SupplierName].ext */
 function renameToProductSupplier(uploadsDir, oldFilename, productName, supplierName, ext) {
   const base = sanitizeFilenamePart(productName) + '-' + sanitizeFilenamePart(supplierName);
-  const newName = base + (ext || path.extname(oldFilename));
-  const oldPath = path.join(uploadsDir, oldFilename);
-  const newPath = path.join(uploadsDir, newName);
-  if (fs.existsSync(oldPath)) {
-    if (fs.existsSync(newPath)) fs.unlinkSync(newPath);
-    fs.renameSync(oldPath, newPath);
-  }
-  return newName;
+  return renameUploadedFile(uploadsDir, oldFilename, base, ext);
 }
-function renameToContactSupplier(uploadsDir, oldFilename, contactName, supplierName, ext) {
-  const base = sanitizeFilenamePart(contactName) + '-' + sanitizeFilenamePart(supplierName);
-  const newName = base + (ext || path.extname(oldFilename));
-  const oldPath = path.join(uploadsDir, oldFilename);
-  const newPath = path.join(uploadsDir, newName);
-  if (fs.existsSync(oldPath)) {
-    if (fs.existsSync(newPath)) fs.unlinkSync(newPath);
-    fs.renameSync(oldPath, newPath);
-  }
-  return newName;
+/** Packing image on link: [ProductName]-[SupplierName]-Packing.ext */
+function renameToProductSupplierPacking(uploadsDir, oldFilename, productName, supplierName, ext) {
+  const base = sanitizeFilenamePart(productName) + '-' + sanitizeFilenamePart(supplierName) + '-Packing';
+  return renameUploadedFile(uploadsDir, oldFilename, base, ext);
 }
+/** Extra specs on a link: [ProductName]-[SupplierName]-Spec-N.ext */
+function renameToProductSupplierSpec(uploadsDir, oldFilename, productName, supplierName, index, ext) {
+  const base =
+    sanitizeFilenamePart(productName) +
+    '-' +
+    sanitizeFilenamePart(supplierName) +
+    '-Spec-' +
+    String(Number(index) + 1);
+  return renameUploadedFile(uploadsDir, oldFilename, base, ext);
+}
+/** Supplier visiting card: [SupplierName]-VisitingCard.ext */
+function renameToSupplierVisitingCard(uploadsDir, oldFilename, supplierName, ext) {
+  const base = sanitizeFilenamePart(supplierName) + '-VisitingCard';
+  return renameUploadedFile(uploadsDir, oldFilename, base, ext);
+}
+/** Client NTN: [ClientName]-NTN.ext */
 function renameToClientNTN(uploadsDir, oldFilename, companyName, ext) {
   const base = sanitizeFilenamePart(companyName) + '-NTN';
-  const newName = base + (ext || path.extname(oldFilename));
-  const oldPath = path.join(uploadsDir, oldFilename);
-  const newPath = path.join(uploadsDir, newName);
-  if (fs.existsSync(oldPath)) {
-    if (fs.existsSync(newPath)) fs.unlinkSync(newPath);
-    fs.renameSync(oldPath, newPath);
-  }
-  return newName;
+  return renameUploadedFile(uploadsDir, oldFilename, base, ext);
 }
+/** Product other docs: [ProductName]-Other-N.ext */
 function renameToProductOther(uploadsDir, oldFilename, productName, index, ext) {
-  const base = sanitizeFilenamePart(productName) + '-other-' + String(index + 1);
-  const newName = base + (ext || path.extname(oldFilename));
-  const oldPath = path.join(uploadsDir, oldFilename);
-  const newPath = path.join(uploadsDir, newName);
-  if (fs.existsSync(oldPath)) {
-    if (fs.existsSync(newPath)) fs.unlinkSync(newPath);
-    fs.renameSync(oldPath, newPath);
+  const base = sanitizeFilenamePart(productName) + '-Other-' + String(Number(index) + 1);
+  return renameUploadedFile(uploadsDir, oldFilename, base, ext);
+}
+function unlinkUploadIfExists(filename) {
+  if (!filename || typeof filename !== 'string') return;
+  const base = path.basename(filename);
+  if (!base || base.includes('..')) return;
+  const full = path.join(uploadsDir, base);
+  try {
+    if (fs.existsSync(full)) fs.unlinkSync(full);
+  } catch (_) {
+    /* ignore */
   }
-  return newName;
 }
 
 async function persistCategoryNames(categoryList) {
@@ -1602,10 +1675,13 @@ app.post('/api/suppliers', canEdit, upload.single('productSpecsFile'), async (re
     let contactArray = normalizeContactPersons(contactPersons);
 
     let visitingCardFilename = req.file ? req.file.filename : '';
-    if (req.file && contactArray.length > 0 && contactArray[0].name) {
-      const contactName = contactArray[0].name;
-      const supplierName = companyName.trim();
-      visitingCardFilename = renameToContactSupplier(uploadsDir, req.file.filename, contactName, supplierName, path.extname(req.file.originalname));
+    if (req.file) {
+      visitingCardFilename = renameToSupplierVisitingCard(
+        uploadsDir,
+        req.file.filename,
+        companyName.trim() || 'Supplier',
+        path.extname(req.file.originalname)
+      );
     }
 
     const newSupplier = new Supplier({
@@ -1646,35 +1722,42 @@ app.post('/api/suppliers/bulk-delete', canDelete, async (req, res) => {
     const ids = normalizeBulkIds(req.body?.ids);
     if (!ids.length) return res.status(400).json({ error: 'No suppliers selected' });
     const result = await Supplier.deleteMany({ _id: { $in: ids } });
-    await SupplierProduct.deleteMany({ supplierId: { $in: ids } });
+    const removedLinks = await SupplierProduct.deleteMany({ supplierId: { $in: ids } });
     await logSessionEvent(req, 'BULK_DELETE_SUPPLIER', 'Supplier', null, {
       count: result.deletedCount,
       requested: ids.length,
     });
+    const linkNote = removedLinks.deletedCount
+      ? ` Removed ${removedLinks.deletedCount} product link(s).`
+      : '';
     res.json({
-      message: `Deleted ${result.deletedCount} supplier(s)`,
+      message: `Deleted ${result.deletedCount} supplier(s).${linkNote}`,
       deleted: result.deletedCount,
     });
   } catch (err) {
     console.error('❌ Error bulk-deleting suppliers:', err);
-    res.status(500).json({ error: err.message });
+    const safe = apiErrorResponse(err, 'Could not delete those suppliers.');
+    res.status(safe.status).json({ error: safe.error });
   }
 });
 
 // DELETE supplier
 app.delete('/api/suppliers/:id', canDelete, async (req, res) => {
   try {
-    const supplier = await Supplier.findByIdAndDelete(req.params.id);
-    if (supplier) {
-      await SupplierProduct.deleteMany({ supplierId: supplier._id });
-      await logSessionEvent(req, 'DELETE_SUPPLIER', 'Supplier', supplier._id, {
-        companyName: supplier.companyName,
-      });
-    }
-    res.json({ message: '✅ Supplier deleted successfully' });
+    const supplier = await Supplier.findById(req.params.id);
+    if (!supplier) return res.status(404).json({ error: 'Supplier not found' });
+    const linkCount = await SupplierProduct.countDocuments({ supplierId: supplier._id });
+    await Supplier.findByIdAndDelete(supplier._id);
+    if (linkCount) await SupplierProduct.deleteMany({ supplierId: supplier._id });
+    await logSessionEvent(req, 'DELETE_SUPPLIER', 'Supplier', supplier._id, {
+      companyName: supplier.companyName,
+    });
+    const linkNote = linkCount ? ` Removed ${linkCount} product link(s).` : '';
+    res.json({ message: `Supplier deleted successfully.${linkNote}` });
   } catch (err) {
     console.error("❌ Error deleting supplier:", err);
-    res.status(500).json({ error: err.message });
+    const safe = apiErrorResponse(err, 'Could not delete this supplier.');
+    res.status(safe.status).json({ error: safe.error });
   }
 });
 
@@ -1689,11 +1772,20 @@ app.put('/api/suppliers/:id', canEdit, upload.single('productSpecsFile'), async 
     }
     if (req.file) {
       const existing = await Supplier.findById(req.params.id);
-      const contactName = (existing?.contactPersons && existing.contactPersons[0]?.name) ? existing.contactPersons[0].name : 'Contact';
       const supplierName = (updateData.companyName != null ? updateData.companyName : existing?.companyName) || 'Supplier';
-      updateData.productSpecsFile = renameToContactSupplier(uploadsDir, req.file.filename, contactName, supplierName, path.extname(req.file.originalname));
+      unlinkUploadIfExists(existing?.productSpecsFile);
+      updateData.productSpecsFile = renameToSupplierVisitingCard(
+        uploadsDir,
+        req.file.filename,
+        String(supplierName).trim() || 'Supplier',
+        path.extname(req.file.originalname)
+      );
     }
     if (req.body.removeProductSpecsFile === '1' || req.body.removeProductSpecsFile === 'true' || req.body.removeProductSpecsFile === true) {
+      if (!req.file) {
+        const existing = await Supplier.findById(req.params.id).select('productSpecsFile');
+        unlinkUploadIfExists(existing?.productSpecsFile);
+      }
       updateData.productSpecsFile = null;
     }
     if (req.body.showAsNew !== undefined) {
@@ -1858,8 +1950,16 @@ app.post('/api/supplier-products/find-or-create', canEdit, async (req, res) => {
   }
 });
 
-// POST accepts multipart with optional productInfoFile and packingImage (saved as [productName]-[supplierName].ext)
-app.post('/api/supplier-products', canEdit, upload.fields([{ name: 'productInfoFile', maxCount: 1 }, { name: 'packingImage', maxCount: 1 }]), async (req, res) => {
+// POST accepts multipart: productInfoFile (spec → [Product]-[Supplier]), packingImage, documents[]
+app.post(
+  '/api/supplier-products',
+  canEdit,
+  upload.fields([
+    { name: 'productInfoFile', maxCount: 1 },
+    { name: 'packingImage', maxCount: 1 },
+    { name: 'documents', maxCount: 20 },
+  ]),
+  async (req, res) => {
   try {
     const body = req.body || {};
     const productId = body.productId;
@@ -1880,13 +1980,27 @@ app.post('/api/supplier-products', canEdit, upload.fields([{ name: 'productInfoF
 
     let productInfoFile = null;
     let packingImage = null;
+    const documents = [];
     const f1 = req.files?.productInfoFile?.[0];
     const f2 = req.files?.packingImage?.[0];
+    const extraDocs = req.files?.documents || [];
     if (f1) {
       productInfoFile = renameToProductSupplier(uploadsDir, f1.filename, productName, supplierName, path.extname(f1.originalname));
     }
     if (f2) {
-      packingImage = renameToProductSupplier(uploadsDir, f2.filename, productName, supplierName, path.extname(f2.originalname));
+      packingImage = renameToProductSupplierPacking(
+        uploadsDir,
+        f2.filename,
+        productName,
+        supplierName,
+        path.extname(f2.originalname)
+      );
+    }
+    for (let i = 0; i < extraDocs.length; i++) {
+      const f = extraDocs[i];
+      documents.push(
+        renameToProductSupplierSpec(uploadsDir, f.filename, productName, supplierName, i, path.extname(f.originalname))
+      );
     }
 
     const currency = (body.currency || 'USD').toString().trim().toUpperCase() || 'USD';
@@ -1915,6 +2029,7 @@ app.post('/api/supplier-products', canEdit, upload.fields([{ name: 'productInfoF
       priceHistory,
       productInfoFile: productInfoFile || undefined,
       packingImage: packingImage || undefined,
+      documents,
     });
     await link.save();
     const populated = await SupplierProduct.findById(link._id).populate('productId').populate('supplierId');
@@ -1929,8 +2044,16 @@ app.post('/api/supplier-products', canEdit, upload.fields([{ name: 'productInfoF
   }
 });
 
-// PUT accepts multipart (optional productInfoFile, packingImage; saved as [productName]-[supplierName].ext)
-app.put('/api/supplier-products/:id', canEdit, upload.fields([{ name: 'productInfoFile', maxCount: 1 }, { name: 'packingImage', maxCount: 1 }]), async (req, res) => {
+// PUT accepts multipart (optional productInfoFile, packingImage, documents)
+app.put(
+  '/api/supplier-products/:id',
+  canEdit,
+  upload.fields([
+    { name: 'productInfoFile', maxCount: 1 },
+    { name: 'packingImage', maxCount: 1 },
+    { name: 'documents', maxCount: 20 },
+  ]),
+  async (req, res) => {
   try {
     const body = req.body || {};
     const update = { lastUpdated: new Date() };
@@ -1948,11 +2071,42 @@ app.put('/api/supplier-products/:id', canEdit, upload.fields([{ name: 'productIn
 
     const f1 = req.files?.productInfoFile?.[0];
     const f2 = req.files?.packingImage?.[0];
+    const extraDocs = req.files?.documents || [];
     if (f1) {
+      unlinkUploadIfExists(link.productInfoFile);
       update.productInfoFile = renameToProductSupplier(uploadsDir, f1.filename, productName, supplierName, path.extname(f1.originalname));
     }
+    if (body.removeProductInfoFile === '1' || body.removeProductInfoFile === 'true' || body.removeProductInfoFile === true) {
+      if (!f1) unlinkUploadIfExists(link.productInfoFile);
+      update.productInfoFile = null;
+    }
     if (f2) {
-      update.packingImage = renameToProductSupplier(uploadsDir, f2.filename, productName, supplierName, path.extname(f2.originalname));
+      unlinkUploadIfExists(link.packingImage);
+      update.packingImage = renameToProductSupplierPacking(
+        uploadsDir,
+        f2.filename,
+        productName,
+        supplierName,
+        path.extname(f2.originalname)
+      );
+    }
+    if (extraDocs.length) {
+      const existingDocs = normalizeDocList(link.documents);
+      const startIdx = existingDocs.length;
+      for (let i = 0; i < extraDocs.length; i++) {
+        const f = extraDocs[i];
+        existingDocs.push(
+          renameToProductSupplierSpec(
+            uploadsDir,
+            f.filename,
+            productName,
+            supplierName,
+            startIdx + i,
+            path.extname(f.originalname)
+          )
+        );
+      }
+      update.documents = existingDocs;
     }
 
     // Dated price history — never overwrite prior entries.
@@ -2023,6 +2177,9 @@ app.delete('/api/supplier-products/:id', canDelete, async (req, res) => {
       .populate('productId', 'name')
       .populate('supplierId', 'companyName');
     if (!deleted) return res.status(404).json({ error: 'SupplierProduct not found' });
+    unlinkUploadIfExists(deleted.productInfoFile);
+    unlinkUploadIfExists(deleted.packingImage);
+    for (const doc of normalizeDocList(deleted.documents)) unlinkUploadIfExists(doc);
     await SupplierProduct.findByIdAndDelete(req.params.id);
     await logSessionEvent(req, 'DELETE_SUPPLIER_PRODUCT_LINK', 'SupplierProduct', deleted._id, {
       productName: deleted.productId?.name || 'Unknown product',
@@ -2031,6 +2188,36 @@ app.delete('/api/supplier-products/:id', canDelete, async (req, res) => {
     res.json({ message: '✅ Supplier–Product link deleted' });
   } catch (err) {
     console.error("❌ Error deleting supplier-product:", err);
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// Delete one extra specification document from a supplier–product link
+app.delete('/api/supplier-products/:id/documents/:filename', canEdit, async (req, res) => {
+  try {
+    const link = await SupplierProduct.findById(req.params.id)
+      .populate('productId', 'name')
+      .populate('supplierId', 'companyName');
+    if (!link) return res.status(404).json({ error: 'SupplierProduct not found' });
+    const match = path.basename(String(req.params.filename || ''));
+    if (!match) return res.status(400).json({ error: 'filename is required' });
+    const before = normalizeDocList(link.documents);
+    if (!before.includes(match)) {
+      return res.status(404).json({ error: 'Document not found on this link' });
+    }
+    link.documents = applyDocumentUpdates(before, [], [match], uploadsDir);
+    link.lastUpdated = new Date();
+    await link.save();
+    const populated = await SupplierProduct.findById(link._id).populate('productId').populate('supplierId');
+    await logSessionEvent(req, 'UPDATE_SUPPLIER_PRODUCT_LINK', 'SupplierProduct', link._id, {
+      productName: populated.productId?.name || 'Unknown product',
+      supplierName: populated.supplierId?.companyName || 'Unknown supplier',
+      change: 'removed specification document',
+      filename: match,
+    });
+    res.json({ message: '✅ Document removed', link: populated });
+  } catch (err) {
+    console.error('❌ Error deleting supplier-product document:', err);
     res.status(500).json({ error: err.message });
   }
 });
@@ -2369,36 +2556,53 @@ app.post('/api/products/bulk-delete', canDelete, async (req, res) => {
     const ids = normalizeBulkIds(req.body?.ids);
     if (!ids.length) return res.status(400).json({ error: 'No products selected' });
     const result = await Product.deleteMany({ _id: { $in: ids } });
-    await SupplierProduct.deleteMany({ productId: { $in: ids } });
-    await ProductClient.deleteMany({ productId: { $in: ids } });
+    const [supplierLinks, clientLinks] = await Promise.all([
+      SupplierProduct.deleteMany({ productId: { $in: ids } }),
+      ProductClient.deleteMany({ productId: { $in: ids } }),
+    ]);
     await logSessionEvent(req, 'BULK_DELETE_PRODUCT', 'Product', null, {
       count: result.deletedCount,
       requested: ids.length,
     });
+    const linkParts = [];
+    if (supplierLinks.deletedCount) linkParts.push(`${supplierLinks.deletedCount} supplier link(s)`);
+    if (clientLinks.deletedCount) linkParts.push(`${clientLinks.deletedCount} client link(s)`);
+    const linkNote = linkParts.length ? ` Removed ${linkParts.join(' and ')}.` : '';
     res.json({
-      message: `Deleted ${result.deletedCount} product(s)`,
+      message: `Deleted ${result.deletedCount} product(s).${linkNote}`,
       deleted: result.deletedCount,
     });
   } catch (err) {
     console.error('❌ Error bulk-deleting products:', err);
-    res.status(500).json({ error: err.message });
+    const safe = apiErrorResponse(err, 'Could not delete those products.');
+    res.status(safe.status).json({ error: safe.error });
   }
 });
 
 app.delete('/api/products/:id', canDelete, async (req, res) => {
   try {
-    const deletedProduct = await Product.findByIdAndDelete(req.params.id);
+    const deletedProduct = await Product.findById(req.params.id);
     if (!deletedProduct) return res.status(404).json({ error: 'Product not found' });
+    const [supplierLinks, clientLinks] = await Promise.all([
+      SupplierProduct.countDocuments({ productId: deletedProduct._id }),
+      ProductClient.countDocuments({ productId: deletedProduct._id }),
+    ]);
+    await Product.findByIdAndDelete(deletedProduct._id);
     await SupplierProduct.deleteMany({ productId: deletedProduct._id });
     await ProductClient.deleteMany({ productId: deletedProduct._id });
     await logSessionEvent(req, 'DELETE_PRODUCT', 'Product', deletedProduct._id, {
       name: deletedProduct.name,
       category: deletedProduct.category,
     });
-    res.json({ message: '✅ Product deleted successfully' });
+    const linkParts = [];
+    if (supplierLinks) linkParts.push(`${supplierLinks} supplier link(s)`);
+    if (clientLinks) linkParts.push(`${clientLinks} client link(s)`);
+    const linkNote = linkParts.length ? ` Removed ${linkParts.join(' and ')}.` : '';
+    res.json({ message: `Product deleted successfully.${linkNote}` });
   } catch (err) {
     console.error('❌ Error deleting product:', err);
-    res.status(500).json({ error: err.message });
+    const safe = apiErrorResponse(err, 'Could not delete this product.');
+    res.status(safe.status).json({ error: safe.error });
   }
 });
 
@@ -2673,9 +2877,11 @@ app.put('/api/clients/:id', canEdit, upload.single('ntnFile'), async (req, res) 
     if (data.notes !== undefined) client.notes = data.notes || null;
     if (data.ntnNumber !== undefined) client.ntnNumber = String(data.ntnNumber || '').trim();
     if (req.file) {
+      unlinkUploadIfExists(client.ntnFile);
       client.ntnFile = renameToClientNTN(uploadsDir, req.file.filename, (data.companyName || client.companyName || '').trim(), path.extname(req.file.originalname));
     }
     if (data.removeNtnFile === '1' || data.removeNtnFile === 'true' || data.removeNtnFile === true) {
+      if (!req.file) unlinkUploadIfExists(client.ntnFile);
       client.ntnFile = null;
     }
     if (data.showAsNew !== undefined) {
@@ -2725,35 +2931,43 @@ app.post('/api/clients/bulk-delete', canDelete, async (req, res) => {
     const ids = normalizeBulkIds(req.body?.ids);
     if (!ids.length) return res.status(400).json({ error: 'No clients selected' });
     const result = await Client.deleteMany({ _id: { $in: ids } });
-    await ProductClient.deleteMany({ clientId: { $in: ids } });
+    const removedLinks = await ProductClient.deleteMany({ clientId: { $in: ids } });
     await logSessionEvent(req, 'BULK_DELETE_CLIENT', 'Client', null, {
       count: result.deletedCount,
       requested: ids.length,
     });
+    const linkNote = removedLinks.deletedCount
+      ? ` Removed ${removedLinks.deletedCount} product link(s).`
+      : '';
     res.json({
-      message: `Deleted ${result.deletedCount} client(s)`,
+      message: `Deleted ${result.deletedCount} client(s).${linkNote}`,
       deleted: result.deletedCount,
     });
   } catch (err) {
     console.error('❌ Error bulk-deleting clients:', err);
-    res.status(500).json({ error: err.message });
+    const safe = apiErrorResponse(err, 'Could not delete those clients.');
+    res.status(safe.status).json({ error: safe.error });
   }
 });
 
 app.delete('/api/clients/:id', canDelete, async (req, res) => {
   try {
-    const deletedClient = await Client.findByIdAndDelete(req.params.id);
+    const deletedClient = await Client.findById(req.params.id);
     if (!deletedClient) return res.status(404).json({ error: 'Client not found' });
-    await ProductClient.deleteMany({ clientId: deletedClient._id });
+    const linkCount = await ProductClient.countDocuments({ clientId: deletedClient._id });
+    await Client.findByIdAndDelete(deletedClient._id);
+    if (linkCount) await ProductClient.deleteMany({ clientId: deletedClient._id });
     await logSessionEvent(req, 'DELETE_CLIENT', 'Client', deletedClient._id, {
       companyName: deletedClient.companyName,
       city: deletedClient.city,
       country: deletedClient.country,
     });
-    res.json({ message: '✅ Client deleted successfully' });
+    const linkNote = linkCount ? ` Removed ${linkCount} product link(s).` : '';
+    res.json({ message: `Client deleted successfully.${linkNote}` });
   } catch (err) {
     console.error('❌ Error deleting client:', err);
-    res.status(500).json({ error: err.message });
+    const safe = apiErrorResponse(err, 'Could not delete this client.');
+    res.status(safe.status).json({ error: safe.error });
   }
 });
 
@@ -3028,22 +3242,38 @@ function getContractLinesFromDoc(doc) {
   return [];
 }
 
+function isHexObjectId(value) {
+  return /^[a-fA-F0-9]{24}$/.test(String(value || '').trim());
+}
+
 function parseProductLinesJson(raw) {
   if (typeof raw === 'string') {
     try { raw = JSON.parse(raw); } catch (_) { return []; }
   }
   if (!Array.isArray(raw)) return [];
-  return raw.map((l) => ({
-    _id: l._id || l.lineId || undefined,
-    productId: l.productId || l.product,
-    quantity: Number(l.quantity),
-    quantityUnit: l.quantityUnit || 'MT',
-    price: Number(l.price),
-    itemSpecsNote: String(l.itemSpecsNote || '').trim(),
-    packing: String(l.packing || '').trim(),
-    itemSpecsFile: l.itemSpecsFile || null,
-    keepSpecsFile: l.keepSpecsFile !== false && l.keepSpecsFile !== 'false',
-  })).filter((l) => l.productId && !Number.isNaN(l.quantity) && l.quantity > 0 && !Number.isNaN(l.price) && l.price >= 0);
+  return raw.map((l) => {
+    const row = l && typeof l === 'object' ? l : {};
+    const quantityRaw = row.quantity;
+    const priceRaw = row.price;
+    return {
+      _id: row._id || row.lineId || undefined,
+      productId: row.productId || row.product,
+      quantity: quantityRaw === '' || quantityRaw == null ? NaN : Number(quantityRaw),
+      quantityUnit: row.quantityUnit || 'MT',
+      price: priceRaw === '' || priceRaw == null ? NaN : Number(priceRaw),
+      itemSpecsNote: String(row.itemSpecsNote || '').trim(),
+      packing: String(row.packing || '').trim(),
+      itemSpecsFile: row.itemSpecsFile || null,
+      keepSpecsFile: row.keepSpecsFile !== false && row.keepSpecsFile !== 'false',
+    };
+  }).filter((l) => {
+    const noProduct = l.productId == null || String(l.productId).trim() === '';
+    const qtyBlank = Number.isNaN(l.quantity);
+    const priceBlank = Number.isNaN(l.price);
+    const noText = !l.itemSpecsNote && !l.packing;
+    // Drop placeholder rows only. Invalid quantities stay so validation can reject them.
+    return !(noProduct && qtyBlank && priceBlank && noText);
+  });
 }
 
 function attachLineSpecFiles(lines, files) {
@@ -3135,7 +3365,8 @@ function validateSalesContractBody(body, parsedLines, isUpdate = false) {
   const errors = [];
   const supplierId = body.supplierId || body.supplier;
   if (!isUpdate || supplierId !== undefined) {
-    if (!supplierId) errors.push('Supplier is required');
+    if (!supplierId || !String(supplierId).trim()) errors.push('Supplier is required');
+    else if (!isHexObjectId(supplierId)) errors.push('Select a valid supplier');
   }
   if (!isUpdate || body.originCountry !== undefined) {
     if (!String(body.originCountry || '').trim()) errors.push('Origin country is required');
@@ -3144,10 +3375,16 @@ function validateSalesContractBody(body, parsedLines, isUpdate = false) {
     if (!parsedLines || !parsedLines.length) errors.push('Add at least one product line');
     else {
       parsedLines.forEach((l, i) => {
-        if (!l.productId) errors.push(`Product is required on line ${i + 1}`);
-        if (Number.isNaN(l.quantity) || l.quantity <= 0) errors.push(`Quantity must be greater than zero on line ${i + 1}`);
-        if (!SalesContract.QUANTITY_UNITS.includes(l.quantityUnit)) errors.push(`Invalid unit on line ${i + 1}`);
-        if (Number.isNaN(l.price) || l.price < 0) errors.push(`Price is required on line ${i + 1}`);
+        const lineNo = i + 1;
+        const productId = l.productId != null ? String(l.productId).trim() : '';
+        if (!productId) errors.push(`Product is required on line ${lineNo}`);
+        else if (!isHexObjectId(productId)) errors.push(`Select a valid product on line ${lineNo}`);
+        if (Number.isNaN(l.quantity)) errors.push(`Quantity is required on line ${lineNo}`);
+        else if (l.quantity < 0) errors.push(`Quantity cannot be negative on line ${lineNo}`);
+        else if (l.quantity === 0) errors.push(`Quantity must be greater than zero on line ${lineNo}`);
+        if (!SalesContract.QUANTITY_UNITS.includes(l.quantityUnit)) errors.push(`Unit must be MT or KGS on line ${lineNo}`);
+        if (Number.isNaN(l.price)) errors.push(`Price is required on line ${lineNo}`);
+        else if (l.price < 0) errors.push(`Price cannot be negative on line ${lineNo}`);
       });
     }
   }
@@ -3282,7 +3519,11 @@ async function buildProductLinesPayload(parsedLines, existingDoc = null) {
   const products = await Product.find({ _id: { $in: productIds } }).select('name').lean();
   const productMap = new Map(products.map((p) => [String(p._id), p]));
   for (const id of productIds) {
-    if (!productMap.has(id)) throw new Error('One or more products were not found');
+    if (!productMap.has(id)) {
+      const missing = new Error('One or more products were not found. Choose a product that exists for each line.');
+      missing.status = 400;
+      throw missing;
+    }
   }
   const existingLines = existingDoc ? getContractLinesFromDoc(existingDoc) : [];
   return parsedLines.map((l) => {
@@ -3454,7 +3695,8 @@ async function resolveIndentParties(body, existing = null) {
     : (existing ? undefined : (firstLineClient.clientId || firstLineClient.client || ''));
   if (clientRaw !== undefined) {
     const clientId = refId(clientRaw);
-    if (!clientId) return { error: 'Client is required' };
+    if (!clientId || !String(clientId).trim()) return { error: 'Client is required' };
+    if (!isHexObjectId(clientId)) return { error: 'Select a valid client' };
     const client = await Client.findById(clientId).select('companyName ntnNumber').lean();
     if (!client) return { error: 'Client not found' };
     out.client = client._id;
@@ -3579,7 +3821,8 @@ app.post('/api/sales-contracts', requirePermission('quotes'), canEdit, salesCont
       return res.status(409).json({ error: 'A contract with this contract number already exists' });
     }
     console.error('❌ Error creating sales contract:', err);
-    res.status(500).json({ error: err.message });
+    const safe = apiErrorResponse(err, 'Could not save the sales contract.');
+    res.status(safe.status).json({ error: safe.error });
   }
 });
 
@@ -3671,7 +3914,8 @@ app.put('/api/sales-contracts/:id', requirePermission('quotes'), canEdit, salesC
       return res.status(409).json({ error: 'A contract with this contract number already exists' });
     }
     console.error('❌ Error updating sales contract:', err);
-    res.status(500).json({ error: err.message });
+    const safe = apiErrorResponse(err, 'Could not update the sales contract.');
+    res.status(safe.status).json({ error: safe.error });
   }
 });
 
@@ -3692,7 +3936,8 @@ app.delete('/api/sales-contracts/:id', requirePermission('quotes'), canDelete, a
     res.json({ message: '✅ Sales contract deleted' });
   } catch (err) {
     console.error('❌ Error deleting sales contract:', err);
-    res.status(500).json({ error: err.message });
+    const safe = apiErrorResponse(err, 'Could not delete this sales contract.');
+    res.status(safe.status).json({ error: safe.error });
   }
 });
 
@@ -3721,7 +3966,36 @@ async function enrichIndentWithBalance(doc) {
   return obj;
 }
 
+function indentLineInputErrors(rawLines) {
+  if (!Array.isArray(rawLines)) return ['Add at least one product line with a quantity'];
+  const errors = [];
+  rawLines.forEach((l, i) => {
+    if (!l || typeof l !== 'object') {
+      errors.push(`Product line ${i + 1} is invalid`);
+      return;
+    }
+    const productRef = l.productId || l.product || l.contractLineId || l.lineId;
+    const qtyRaw = l.quantity;
+    const qtyEmpty = qtyRaw === undefined || qtyRaw === null || String(qtyRaw).trim() === '';
+    const qty = Number(qtyRaw);
+    const hasClient = !!(l.clientId || l.client);
+    const blank = !productRef && qtyEmpty && !hasClient;
+    if (blank) return;
+    const lineNo = i + 1;
+    if (!productRef || !String(productRef).trim()) errors.push(`Product is required on line ${lineNo}`);
+    if (qtyEmpty) errors.push(`Quantity is required on line ${lineNo}`);
+    else if (Number.isNaN(qty)) errors.push(`Enter a valid quantity on line ${lineNo}`);
+    else if (qty < 0) errors.push(`Quantity cannot be negative on line ${lineNo}`);
+    else if (!(qty > 0)) errors.push(`Quantity must be greater than zero on line ${lineNo}`);
+  });
+  return errors;
+}
+
 async function validateIndentAllocation(contractId, lines, excludeIndentId = null, header = {}) {
+  if (!isHexObjectId(contractId)) return { ok: false, error: 'Select a valid sales contract' };
+  const lineErrors = indentLineInputErrors(lines);
+  if (lineErrors.length) return { ok: false, error: lineErrors.join('. ') };
+
   // Load without populate so product ObjectIds stay intact even if Product was deleted.
   const contract = await SalesContract.findById(contractId);
   if (!contract) return { ok: false, error: 'Sales contract not found' };
@@ -3773,7 +4047,7 @@ async function validateIndentAllocation(contractId, lines, excludeIndentId = nul
       const prodName = cl.productPopulated?.name || 'Product';
       return {
         ok: false,
-        error: `Quantity for ${prodName} (${newQty}) exceeds remaining (${Math.max(0, remaining)}).`,
+        error: `Quantity for ${prodName} (${newQty}) is more than the ${Math.max(0, remaining)} still available on this contract. Lower the quantity or reduce other indents first.`,
       };
     }
   }
@@ -3949,6 +4223,7 @@ app.post('/api/indents', requirePermission('quotes'), canEdit, async (req, res) 
     const body = req.body || {};
     const contractId = body.salesContractId || body.salesContract;
     if (!contractId) return res.status(400).json({ error: 'Sales contract is required' });
+    if (!isHexObjectId(contractId)) return res.status(400).json({ error: 'Select a valid sales contract' });
 
     const partyResult = await resolveIndentParties(body);
     if (partyResult.error) return res.status(400).json({ error: partyResult.error });
@@ -4010,7 +4285,8 @@ app.post('/api/indents', requirePermission('quotes'), canEdit, async (req, res) 
       return res.status(409).json({ error: 'An indent with this number already exists' });
     }
     console.error('❌ Error creating indent:', err);
-    res.status(500).json({ error: err.message });
+    const safe = apiErrorResponse(err, 'Could not save the indent.');
+    res.status(safe.status).json({ error: safe.error });
   }
 });
 
@@ -4097,7 +4373,8 @@ app.put('/api/indents/:id', requirePermission('quotes'), canEdit, async (req, re
       return res.status(409).json({ error: 'An indent with this number already exists' });
     }
     console.error('❌ Error updating indent:', err);
-    res.status(500).json({ error: err.message });
+    const safe = apiErrorResponse(err, 'Could not update the indent.');
+    res.status(safe.status).json({ error: safe.error });
   }
 });
 
@@ -4113,7 +4390,8 @@ app.delete('/api/indents/:id', requirePermission('quotes'), canDelete, async (re
     res.json({ message: '✅ Indent deleted' });
   } catch (err) {
     console.error('❌ Error deleting indent:', err);
-    res.status(500).json({ error: err.message });
+    const safe = apiErrorResponse(err, 'Could not delete this indent.');
+    res.status(safe.status).json({ error: safe.error });
   }
 });
 
@@ -4367,6 +4645,32 @@ async function validateShipmentAgainstIndent(indentDoc, target, excludeShipmentI
   return { ok: true, balance };
 }
 
+function shipmentQuantityErrors(target, body = {}) {
+  const errors = [];
+  const shippedRaw = body.shippedQuantity;
+  if (shippedRaw !== undefined && shippedRaw !== null && String(shippedRaw).trim() !== '') {
+    const q = Number(shippedRaw);
+    if (Number.isNaN(q)) errors.push('Shipped quantity must be a number');
+    else if (q < 0) errors.push('Shipped quantity cannot be negative. Enter zero or more.');
+  }
+  (target.lines || []).forEach((l, i) => {
+    const lineNo = i + 1;
+    const raw = l.quantity;
+    const blank = raw === undefined || raw === null || raw === '';
+    if (blank) {
+      if (l.product || l.indentLineId) errors.push(`Quantity is required on shipment line ${lineNo}`);
+      return;
+    }
+    const q = Number(raw);
+    if (Number.isNaN(q)) errors.push(`Enter a valid quantity on shipment line ${lineNo}`);
+    else if (q < 0) errors.push(`Quantity cannot be negative on shipment line ${lineNo}`);
+    else if (q > 0 && !l.product && !l.indentLineId) {
+      errors.push(`Product is required on shipment line ${lineNo}`);
+    }
+  });
+  return errors;
+}
+
 app.get('/api/indents/:id/shipment-balance', requirePermission('quotes'), async (req, res) => {
   try {
     const indent = await Indent.findById(req.params.id)
@@ -4406,6 +4710,16 @@ app.post('/api/shipments', requirePermission('quotes'), canEdit, salesContractUp
     let salesContract = body.salesContract || body.salesContractId;
     let indentDoc = null;
 
+    if (indentId && !isHexObjectId(indentId)) {
+      return res.status(400).json({ error: 'Select a valid indent' });
+    }
+    if (salesContract && !isHexObjectId(salesContract)) {
+      return res.status(400).json({ error: 'Select a valid sales contract' });
+    }
+    if (!indentId && !salesContract) {
+      return res.status(400).json({ error: 'Select an indent. A shipment must be linked to an indent.' });
+    }
+
     if (indentId) {
       indentDoc = await Indent.findById(indentId)
         .populate(indentPopulateSpec())
@@ -4413,7 +4727,9 @@ app.post('/api/shipments', requirePermission('quotes'), canEdit, salesContractUp
       if (!indentDoc) return res.status(404).json({ error: 'Indent not found' });
       salesContract = indentDoc.salesContract?._id || indentDoc.salesContract;
     }
-    if (!salesContract) return res.status(400).json({ error: 'Indent is required' });
+    if (!salesContract) {
+      return res.status(400).json({ error: 'This indent has no sales contract. Link the indent to a contract first.' });
+    }
     const contract = await SalesContract.findById(salesContract);
     if (!contract) return res.status(404).json({ error: 'Sales contract not found' });
 
@@ -4435,6 +4751,9 @@ app.post('/api/shipments', requirePermission('quotes'), canEdit, salesContractUp
       }
       payload.letterOfCredit = lc._id;
     }
+
+    const qtyInputErrors = shipmentQuantityErrors(payload, body);
+    if (qtyInputErrors.length) return res.status(400).json({ error: qtyInputErrors.join('. ') });
 
     // Multiple shipments (lots) per indent are allowed; the total is capped at the indent quantity.
     if (indentDoc) {
@@ -4458,7 +4777,8 @@ app.post('/api/shipments', requirePermission('quotes'), canEdit, salesContractUp
     res.status(201).json(populated);
   } catch (err) {
     console.error('❌ Create shipment error:', err);
-    res.status(500).json({ error: err.message });
+    const safe = apiErrorResponse(err, 'Could not save the shipment.');
+    res.status(safe.status).json({ error: safe.error });
   }
 });
 
@@ -4468,6 +4788,15 @@ app.put('/api/shipments/:id', requirePermission('quotes'), canEdit, salesContrac
     if (!existing) return res.status(404).json({ error: 'Shipment not found' });
     const body = req.body || {};
     const indentId = body.indent || body.indentId;
+    if (indentId !== undefined && indentId !== null && String(indentId).trim() === '' && !existing.indent) {
+      return res.status(400).json({ error: 'Select an indent. A shipment must be linked to an indent.' });
+    }
+    if (indentId && !isHexObjectId(indentId)) {
+      return res.status(400).json({ error: 'Select a valid indent' });
+    }
+    if ((body.salesContract || body.salesContractId) && !isHexObjectId(body.salesContract || body.salesContractId)) {
+      return res.status(400).json({ error: 'Select a valid sales contract' });
+    }
     if (indentId) {
       const indentDoc = await Indent.findById(indentId);
       if (!indentDoc) return res.status(404).json({ error: 'Indent not found' });
@@ -4475,6 +4804,9 @@ app.put('/api/shipments/:id', requirePermission('quotes'), canEdit, salesContrac
       existing.salesContract = indentDoc.salesContract;
     } else if (body.salesContract || body.salesContractId) {
       existing.salesContract = body.salesContract || body.salesContractId;
+    }
+    if (!existing.salesContract) {
+      return res.status(400).json({ error: 'Sales contract is required' });
     }
     if (body.shipmentNumber !== undefined) existing.shipmentNumber = String(body.shipmentNumber).trim();
 
@@ -4499,6 +4831,9 @@ app.put('/api/shipments/:id', requirePermission('quotes'), canEdit, salesContrac
       }
     }
 
+    const qtyInputErrors = shipmentQuantityErrors(existing, body);
+    if (qtyInputErrors.length) return res.status(400).json({ error: qtyInputErrors.join('. ') });
+
     if (existing.indent && (indentId || body.lines !== undefined || body.shippedQuantity !== undefined)) {
       const indentDoc = await Indent.findById(existing.indent).populate('lines.product', 'name');
       if (indentDoc) {
@@ -4515,7 +4850,8 @@ app.put('/api/shipments/:id', requirePermission('quotes'), canEdit, salesContrac
     res.json(populated);
   } catch (err) {
     console.error('❌ Update shipment error:', err);
-    res.status(500).json({ error: err.message });
+    const safe = apiErrorResponse(err, 'Could not update the shipment.');
+    res.status(safe.status).json({ error: safe.error });
   }
 });
 
@@ -4528,7 +4864,9 @@ app.delete('/api/shipments/:id', requirePermission('quotes'), canDelete, async (
     await logSessionEvent(req, 'DELETE_SHIPMENT', 'Shipment', deleted._id, { shipmentNumber: deleted.shipmentNumber });
     res.json({ message: 'Shipment deleted' });
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    console.error('❌ Error deleting shipment:', err);
+    const safe = apiErrorResponse(err, 'Could not delete this shipment.');
+    res.status(safe.status).json({ error: safe.error });
   }
 });
 
@@ -5009,15 +5347,25 @@ app.post('/api/offers', canEdit, async (req, res) => {
   try {
     const { productId, supplierId, supplierProductId, supplierPrice, currency, MOQ, leadTime, notes } = req.body;
 
-    if (!productId || !supplierId) {
-      return res.status(400).json({ error: 'Product and supplier are required' });
+    if (!String(productId || '').trim() || !String(supplierId || '').trim()) {
+      return res.status(400).json({
+        error: 'Choose a product and a supplier. Both are required to create an offer.',
+      });
+    }
+    if (!isHexObjectId(productId) || !isHexObjectId(supplierId)) {
+      return res.status(400).json({
+        error: 'Choose a valid product and a valid supplier. Both are required to create an offer.',
+      });
     }
 
     const product = await Product.findById(productId);
     const supplier = await Supplier.findById(supplierId);
     if (!product) return res.status(404).json({ error: 'Product not found' });
-    if (!supplier || !supplier.contactPersons || supplier.contactPersons.length === 0) {
-      return res.status(404).json({ error: 'Supplier or supplier contacts not found' });
+    if (!supplier) return res.status(404).json({ error: 'Supplier not found' });
+    if (!supplier.contactPersons || supplier.contactPersons.length === 0) {
+      return res.status(400).json({
+        error: 'This supplier has no contacts. Add a contact before requesting an offer.',
+      });
     }
 
     let spId = supplierProductId;
@@ -5088,7 +5436,8 @@ app.post('/api/offers', canEdit, async (req, res) => {
     res.status(201).json({ message: '✅ Offer request created and emailed successfully', offer: populatedOffer });
   } catch (err) {
     console.error('❌ Error creating offer:', err);
-    res.status(500).json({ error: err.message });
+    const safe = apiErrorResponse(err, 'Could not create the offer.');
+    res.status(safe.status).json({ error: safe.error });
   }
 });
 
@@ -6653,6 +7002,8 @@ app.get('*path', (req, res, next) => {
   }
   return res.status(404).json({ error: 'Not found' });
 });
+
+app.use(multerErrorHandler);
 
 // ✅ Server Start
 app.listen(PORT, () => {

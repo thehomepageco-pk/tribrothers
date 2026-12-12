@@ -7,6 +7,7 @@ import { SearchableSelect } from '@/components/SearchableSelect'
 import { Info } from '@/components/ui/Info'
 import { Modal } from '@/components/ui/Modal'
 import { useAuth } from '@/context/AuthContext'
+import { useConfirm } from '@/context/ConfirmContext'
 import { useToast } from '@/context/ToastContext'
 import { useSelection } from '@/hooks/useSelection'
 import { useSort } from '@/hooks/useSort'
@@ -76,6 +77,7 @@ function brokerFromResponse(data: unknown): Broker | null {
 export default function BrokersPage() {
   const { canEdit, canDelete } = useAuth()
   const { toast } = useToast()
+  const { confirm } = useConfirm()
   const [searchParams, setSearchParams] = useSearchParams()
 
   const [brokers, setBrokers] = useState<Broker[]>([])
@@ -159,7 +161,12 @@ export default function BrokersPage() {
 
   async function deleteSelected() {
     if (!selection.count || bulkDeleting) return
-    if (!window.confirm(`Delete ${selection.count} selected broker(s)? This cannot be undone.`)) return
+    if (!(await confirm({
+      title: 'Delete brokers?',
+      message: `Delete ${selection.count} selected broker(s)? This cannot be undone.`,
+      confirmLabel: 'Yes, Delete',
+      tone: 'danger',
+    }))) return
     setBulkDeleting(true)
     let ok = 0
     const failures: string[] = []
@@ -238,7 +245,12 @@ export default function BrokersPage() {
   }
 
   async function onDelete(b: Broker) {
-    if (!window.confirm(`Delete broker “${b.name}”? This cannot be undone.`)) return
+    if (!(await confirm({
+      title: 'Delete broker?',
+      message: `Are you sure you want to delete “${b.name}”? This cannot be undone.`,
+      confirmLabel: 'Yes, Delete',
+      tone: 'danger',
+    }))) return
     try {
       await api(`/api/brokers/${b._id}`, { method: 'DELETE' })
       toast('Broker deleted', 'success')
@@ -286,7 +298,12 @@ export default function BrokersPage() {
 
   async function formDeleteDoc(filename: string) {
     if (!editing) return
-    if (!window.confirm(`Delete document “${filename}”?`)) return
+    if (!(await confirm({
+      title: 'Delete document?',
+      message: `Delete document “${filename}”?`,
+      confirmLabel: 'Yes, Delete',
+      tone: 'danger',
+    }))) return
     setDocBusy(true)
     try {
       const res = brokerFromResponse(
@@ -718,6 +735,7 @@ function BrokerDetail({
 }) {
   const { canEdit, canDelete } = useAuth()
   const { toast } = useToast()
+  const { confirm } = useConfirm()
   const [broker, setBroker] = useState<Broker>(initial)
   const [busy, setBusy] = useState(false)
 
@@ -763,7 +781,12 @@ function BrokerDetail({
   }
 
   async function removeDoc(filename: string) {
-    if (!window.confirm(`Delete document “${filename}”?`)) return
+    if (!(await confirm({
+      title: 'Delete document?',
+      message: `Delete document “${filename}”?`,
+      confirmLabel: 'Yes, Delete',
+      tone: 'danger',
+    }))) return
     setBusy(true)
     try {
       const res = brokerFromResponse(

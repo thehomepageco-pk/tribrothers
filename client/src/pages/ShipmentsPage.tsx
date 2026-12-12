@@ -5,6 +5,7 @@ import { useSort } from '@/hooks/useSort'
 import { api, apiForm } from '@/api/client'
 import { RowActionsMenu } from '@/components/RowActionsMenu'
 import { useAuth } from '@/context/AuthContext'
+import { useConfirm } from '@/context/ConfirmContext'
 import { useToast } from '@/context/ToastContext'
 import { SearchableSelect } from '@/components/SearchableSelect'
 import { compareValues } from '@/lib/entity'
@@ -190,6 +191,7 @@ export default function ShipmentsPage() {
 
   const { canEdit, canDelete } = useAuth()
   const { toast } = useToast()
+  const { confirm } = useConfirm()
   const navigate = useNavigate()
   const [searchParams, setSearchParams] = useSearchParams()
 
@@ -574,16 +576,29 @@ export default function ShipmentsPage() {
       await loadShipments()
 
       if (willLeaveRemaining && indentIdSaved) {
-        const makeNext = window.confirm(
-          `This shipment leaves ${fmtQty(leftAfterMt)} MT on indent ${selectedIndent?.indentNumber || ''}.\n\nCreate another shipment now for the remaining quantity? You will enter vessel, B/L, dates and other details again for that lot.`,
-        )
+        const makeNext = await confirm({
+          title: 'Create another shipment?',
+          message: `This shipment leaves ${fmtQty(leftAfterMt)} MT on indent ${selectedIndent?.indentNumber || ''}.`,
+          detail: 'Create another shipment now for the remaining quantity? You will enter vessel, B/L, dates and other details again for that lot.',
+          confirmLabel: 'Yes, Continue',
+          tone: 'primary',
+        })
         if (makeNext) {
           openNew(indentIdSaved, { keepLcId: lcKept || undefined })
           return
         }
       }
 
-      if (wasCreate && savedId && window.confirm('Create an invoice for this shipment?')) {
+      if (
+        wasCreate &&
+        savedId &&
+        (await confirm({
+          title: 'Create an invoice?',
+          message: 'Create an invoice for this shipment?',
+          confirmLabel: 'Yes, Continue',
+          tone: 'primary',
+        }))
+      ) {
         navigate(`/invoices?shipment=${encodeURIComponent(savedId)}&new=1`)
       }
     } catch (err) {
@@ -594,7 +609,12 @@ export default function ShipmentsPage() {
   }
 
   const handleDelete = async (s: Shipment) => {
-    if (!window.confirm(`Delete shipment ${s.shipmentNumber || ''}?`)) return
+    if (!(await confirm({
+      title: 'Delete shipment?',
+      message: `Delete shipment ${s.shipmentNumber || ''}? This cannot be undone.`,
+      confirmLabel: 'Yes, Delete',
+      tone: 'danger',
+    }))) return
     try {
       await api(`/api/shipments/${s._id}`, { method: 'DELETE' })
       toast('Shipment deleted', 'success')

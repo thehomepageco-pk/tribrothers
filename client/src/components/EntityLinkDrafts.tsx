@@ -14,6 +14,8 @@ export type DraftSupplierLink = {
   MOQ: string
   leadTime: string
   priceDate: string
+  /** Supplier-specific product specification document */
+  infoFile?: File | null
 }
 
 export type DraftClientLink = {
@@ -29,6 +31,8 @@ export type DraftProductLink = {
   MOQ: string
   leadTime: string
   priceDate: string
+  /** Supplier-specific product specification document */
+  infoFile?: File | null
 }
 
 type Named = { _id: string; name?: string; companyName?: string }
@@ -119,6 +123,7 @@ export function ProductLinkDrafts({
                   MOQ: '',
                   leadTime: '',
                   priceDate: todayInput(),
+                  infoFile: null,
                 },
               ])
               setSupplierId('')
@@ -210,13 +215,32 @@ export function ProductLinkDrafts({
                         )
                       }
                     />
+                    <label className="form-hint" style={{ display: 'block', gridColumn: '1 / -1' }}>
+                      Product specification
+                      <input
+                        type="file"
+                        accept=".pdf,.doc,.docx,.xls,.xlsx,.png,.jpg,.jpeg"
+                        disabled={disabled}
+                        style={{ display: 'block', marginTop: 4 }}
+                        onChange={(e) =>
+                          onSupplierDrafts(
+                            supplierDrafts.map((x) =>
+                              x.supplierId === d.supplierId
+                                ? { ...x, infoFile: e.target.files?.[0] || null }
+                                : x,
+                            ),
+                          )
+                        }
+                      />
+                      {d.infoFile ? <span>Selected: {d.infoFile.name}</span> : null}
+                    </label>
                   </div>
                 </li>
               )
             })}
           </ul>
         ) : (
-          <p className="form-hint">No supplier links yet.</p>
+          <p className="form-hint">No supplier links yet. Add a product specification when linking a supplier.</p>
         )}
       </div>
 
@@ -359,6 +383,7 @@ export function ProductAttachmentDrafts({
                 MOQ: '',
                 leadTime: '',
                 priceDate: todayInput(),
+                infoFile: null,
               },
             ])
             setProductId('')
@@ -448,13 +473,36 @@ export function ProductAttachmentDrafts({
                       onChange(drafts.map((x) => (x.productId === d.productId ? { ...x, notes: e.target.value } : x)))
                     }
                   />
+                  {showPricing ? (
+                    <label className="form-hint" style={{ display: 'block', gridColumn: '1 / -1' }}>
+                      Product specification
+                      <input
+                        type="file"
+                        accept=".pdf,.doc,.docx,.xls,.xlsx,.png,.jpg,.jpeg"
+                        disabled={disabled}
+                        style={{ display: 'block', marginTop: 4 }}
+                        onChange={(e) =>
+                          onChange(
+                            drafts.map((x) =>
+                              x.productId === d.productId ? { ...x, infoFile: e.target.files?.[0] || null } : x,
+                            ),
+                          )
+                        }
+                      />
+                      {d.infoFile ? <span>Selected: {d.infoFile.name}</span> : null}
+                    </label>
+                  ) : null}
                 </div>
               </li>
             )
           })}
         </ul>
       ) : (
-        <p className="form-hint">No product links yet.</p>
+        <p className="form-hint">
+          {showPricing
+            ? 'No product links yet. Add a product specification when linking.'
+            : 'No product links yet.'}
+        </p>
       )}
 
       {quickOpen ? (

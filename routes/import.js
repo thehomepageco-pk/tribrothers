@@ -32,7 +32,7 @@ const importUpload = multer({
       'application/vnd.ms-excel',
     ].includes(file.mimetype);
     if (okExt || okMime) return cb(null, true);
-    return cb(new Error('Upload a .csv or .pdf file'), false);
+    return cb(new Error('Unsupported file type. Use a CSV, PDF, or text file.'), false);
   },
 });
 

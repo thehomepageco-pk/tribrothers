@@ -7,6 +7,7 @@ import './styles/page-forms.css'
 import './styles/soft-theme.css'
 import App from './App'
 import { AuthProvider } from '@/context/AuthContext'
+import { ConfirmProvider } from '@/context/ConfirmContext'
 import { ToastProvider } from '@/context/ToastContext'
 
 const queryClient = new QueryClient({
@@ -24,9 +25,11 @@ createRoot(document.getElementById('root')!).render(
     <QueryClientProvider client={queryClient}>
       <BrowserRouter>
         <ToastProvider>
-          <AuthProvider>
-            <App />
-          </AuthProvider>
+          <ConfirmProvider>
+            <AuthProvider>
+              <App />
+            </AuthProvider>
+          </ConfirmProvider>
         </ToastProvider>
       </BrowserRouter>
     </QueryClientProvider>

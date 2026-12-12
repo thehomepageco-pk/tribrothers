@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react
 import { api } from '@/api/client'
 import { RowActionsMenu } from '@/components/RowActionsMenu'
 import { useAuth } from '@/context/AuthContext'
+import { useConfirm } from '@/context/ConfirmContext'
 import { useToast } from '@/context/ToastContext'
 import { useDebouncedValue } from '@/hooks/useDebouncedValue'
 import { Modal } from '@/components/ui/Modal'
@@ -71,6 +72,7 @@ export default function CommissionsPage() {
 
   const { canEdit, canDelete } = useAuth()
   const { toast } = useToast()
+  const { confirm } = useConfirm()
 
   const [items, setItems] = useState<Commission[]>([])
   const [summary, setSummary] = useState<Summary>({})
@@ -238,7 +240,12 @@ export default function CommissionsPage() {
   }
 
   const deletePayment = async (payment: CommissionPayment) => {
-    if (!window.confirm('Delete this payment?')) return
+    if (!(await confirm({
+      title: 'Delete payment?',
+      message: 'Are you sure you want to delete this payment? This cannot be undone.',
+      confirmLabel: 'Yes, Delete',
+      tone: 'danger',
+    }))) return
     try {
       await api(`/api/commission-payments/${payment._id}`, { method: 'DELETE' })
       toast('Payment deleted', 'success')

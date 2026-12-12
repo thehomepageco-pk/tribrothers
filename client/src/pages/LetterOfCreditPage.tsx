@@ -7,6 +7,7 @@ import { SearchableSelect } from '@/components/SearchableSelect'
 import { Info } from '@/components/ui/Info'
 import { Modal } from '@/components/ui/Modal'
 import { useAuth } from '@/context/AuthContext'
+import { useConfirm } from '@/context/ConfirmContext'
 import { useToast } from '@/context/ToastContext'
 import { useSelection } from '@/hooks/useSelection'
 import { useSort } from '@/hooks/useSort'
@@ -222,6 +223,7 @@ function StatusBadge({ status }: { status?: string }) {
 export default function LetterOfCreditPage() {
   const { canEdit, canDelete } = useAuth()
   const { toast } = useToast()
+  const { confirm } = useConfirm()
   const [searchParams, setSearchParams] = useSearchParams()
 
   const [items, setItems] = useState<LetterOfCredit[]>([])
@@ -348,7 +350,12 @@ export default function LetterOfCreditPage() {
 
   async function deleteSelected() {
     if (!selection.count || bulkDeleting) return
-    if (!window.confirm(`Delete ${selection.count} selected letter(s) of credit? This cannot be undone.`)) return
+    if (!(await confirm({
+      title: 'Delete letters of credit?',
+      message: `Delete ${selection.count} selected letter(s) of credit? This cannot be undone.`,
+      confirmLabel: 'Yes, Delete',
+      tone: 'danger',
+    }))) return
     setBulkDeleting(true)
     let ok = 0
     const failures: string[] = []
@@ -609,7 +616,12 @@ export default function LetterOfCreditPage() {
   }
 
   async function onDelete(lc: LetterOfCredit) {
-    if (!window.confirm(`Delete letter of credit “${lc.lcNumber}”? This cannot be undone.`)) return
+    if (!(await confirm({
+      title: 'Delete letter of credit?',
+      message: `Are you sure you want to delete “${lc.lcNumber}”? This cannot be undone.`,
+      confirmLabel: 'Yes, Delete',
+      tone: 'danger',
+    }))) return
     try {
       await api(`/api/letters-of-credit/${lc._id}`, { method: 'DELETE' })
       toast('Letter of credit deleted', 'success')
@@ -648,7 +660,12 @@ export default function LetterOfCreditPage() {
 
   async function formDeleteDoc(filename: string) {
     if (!editing) return
-    if (!window.confirm(`Delete document “${displayFileName(filename)}”?`)) return
+    if (!(await confirm({
+      title: 'Delete document?',
+      message: `Delete document “${displayFileName(filename)}”?`,
+      confirmLabel: 'Yes, Delete',
+      tone: 'danger',
+    }))) return
     setDocBusy(true)
     try {
       const res = lcFromResponse(
@@ -1217,6 +1234,7 @@ function LcDetail({
 }) {
   const { canEdit, canDelete } = useAuth()
   const { toast } = useToast()
+  const { confirm } = useConfirm()
   const [lc, setLc] = useState<LetterOfCredit>(initial)
   const [busy, setBusy] = useState(false)
 
@@ -1262,7 +1280,12 @@ function LcDetail({
   }
 
   async function removeDoc(filename: string) {
-    if (!window.confirm(`Delete document “${displayFileName(filename)}”?`)) return
+    if (!(await confirm({
+      title: 'Delete document?',
+      message: `Delete document “${displayFileName(filename)}”?`,
+      confirmLabel: 'Yes, Delete',
+      tone: 'danger',
+    }))) return
     setBusy(true)
     try {
       const res = lcFromResponse(

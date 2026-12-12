@@ -1,6 +1,8 @@
 import { useMemo, useState } from 'react'
-import { apiForm } from '@/api/client'
+import { api, apiForm } from '@/api/client'
+import { DocumentManager } from '@/components/DocumentManager'
 import { Modal } from '@/components/ui/Modal'
+import { useConfirm } from '@/context/ConfirmContext'
 import { useToast } from '@/context/ToastContext'
 import { displayFileName, errorMessage, uploadUrl } from '@/lib/entity'
 import { formatDate, formatMoney } from '@/lib/utils'
@@ -21,6 +23,7 @@ export type EditableSupplierLink = {
   leadTime?: string
   notes?: string
   productInfoFile?: string
+  documents?: string[]
   lastUpdated?: string
   priceHistory?: PriceHistoryEntry[]
 }
@@ -33,7 +36,7 @@ function todayInput() {
 export function SupplierLinkEditModal({
   link,
   title,
-  allowInfoFile = false,
+  allowInfoFile = true,
   onClose,
   onSaved,
 }: {
@@ -44,6 +47,7 @@ export function SupplierLinkEditModal({
   onSaved: () => void | Promise<void>
 }) {
   const { toast } = useToast()
+  const { confirm } = useConfirm()
   const [newPrice, setNewPrice] = useState('')
   const [priceDate, setPriceDate] = useState(todayInput())
   const [currency, setCurrency] = useState(link.currency || 'USD')
@@ -51,6 +55,9 @@ export function SupplierLinkEditModal({
   const [leadTime, setLeadTime] = useState(link.leadTime || '')
   const [notes, setNotes] = useState(link.notes || '')
   const [infoFile, setInfoFile] = useState<File | null>(null)
+  const [removeInfoFile, setRemoveInfoFile] = useState(false)
+  const [extraDocs, setExtraDocs] = useState<string[]>(link.documents || [])
+  const [docsBusy, setDocsBusy] = useState(false)
   const [busy, setBusy] = useState(false)
 
   const history = useMemo(
@@ -81,7 +88,8 @@ export function SupplierLinkEditModal({
       fd.append('supplierPrice', newPrice)
       fd.append('priceDate', priceDate)
     }
-    if (infoFile) fd.append('productInfoFile', infoFile)
+    if (allowInfoFile && infoFile) fd.append('productInfoFile', infoFile)
+    if (allowInfoFile && removeInfoFile && !infoFile) fd.append('removeProductInfoFile', '1')
     setBusy(true)
     try {
       await apiForm(`/api/supplier-products/${link._id}`, fd, 'PUT')
@@ -92,6 +100,45 @@ export function SupplierLinkEditModal({
       toast(errorMessage(err, 'Could not update link'), 'error')
     } finally {
       setBusy(false)
+    }
+  }
+
+  async function uploadExtraDocs(files: FileList) {
+    setDocsBusy(true)
+    try {
+      const fd = new FormData()
+      for (const f of Array.from(files)) fd.append('documents', f)
+      const res = await apiForm<{ link?: EditableSupplierLink }>(`/api/supplier-products/${link._id}`, fd, 'PUT')
+      setExtraDocs(res?.link?.documents || [])
+      toast('Specification document uploaded', 'success')
+      await onSaved()
+    } catch (err) {
+      toast(errorMessage(err, 'Upload failed'), 'error')
+    } finally {
+      setDocsBusy(false)
+    }
+  }
+
+  async function deleteExtraDoc(filename: string) {
+    if (!(await confirm({
+      title: 'Delete document?',
+      message: `Delete ${displayFileName(filename)}?`,
+      confirmLabel: 'Yes, Delete',
+      tone: 'danger',
+    }))) return
+    setDocsBusy(true)
+    try {
+      const res = await api<{ link?: EditableSupplierLink }>(
+        `/api/supplier-products/${link._id}/documents/${encodeURIComponent(displayFileName(filename))}`,
+        { method: 'DELETE' },
+      )
+      setExtraDocs(res?.link?.documents || extraDocs.filter((f) => f !== filename))
+      toast('Document deleted', 'success')
+      await onSaved()
+    } catch (err) {
+      toast(errorMessage(err, 'Delete failed'), 'error')
+    } finally {
+      setDocsBusy(false)
     }
   }
 
@@ -164,18 +211,47 @@ export function SupplierLinkEditModal({
         </div>
         {allowInfoFile ? (
           <div className="field span-2">
-            <label htmlFor="spl-info-file">Replace product info file</label>
-            <input id="spl-info-file" type="file" onChange={(e) => setInfoFile(e.target.files?.[0] || null)} />
+            <label htmlFor="spl-info-file">Product specification document</label>
+            <input
+              id="spl-info-file"
+              type="file"
+              accept=".pdf,.doc,.docx,.xls,.xlsx,.png,.jpg,.jpeg"
+              onChange={(e) => {
+                setInfoFile(e.target.files?.[0] || null)
+                if (e.target.files?.[0]) setRemoveInfoFile(false)
+              }}
+            />
+            <small className="form-hint">Saved as ProductName-SupplierName</small>
             {link.productInfoFile ? (
-              <a
-                href={uploadUrl(link.productInfoFile)}
-                target="_blank"
-                rel="noreferrer"
-                style={{ color: 'var(--accent)', fontSize: 12 }}
-              >
-                Current: {displayFileName(link.productInfoFile)}
-              </a>
+              <label className="checkbox-row" style={{ marginTop: 8 }}>
+                <input
+                  type="checkbox"
+                  checked={removeInfoFile}
+                  disabled={!!infoFile}
+                  onChange={(e) => setRemoveInfoFile(e.target.checked)}
+                />
+                Remove current:{' '}
+                <a href={uploadUrl(link.productInfoFile)} target="_blank" rel="noreferrer">
+                  {displayFileName(link.productInfoFile)}
+                </a>
+              </label>
             ) : null}
+          </div>
+        ) : null}
+        {allowInfoFile ? (
+          <div className="span-2">
+            <DocumentManager
+              title="Additional specification documents"
+              documents={extraDocs}
+              canEdit
+              canDelete
+              uploading={docsBusy}
+              onUpload={(files) => void uploadExtraDocs(files)}
+              onDelete={(filename) => void deleteExtraDoc(filename)}
+            />
+            <p className="form-hint" style={{ marginTop: 6 }}>
+              Extra specs are saved as ProductName-SupplierName-Spec-N
+            </p>
           </div>
         ) : null}
         <div className="field span-2">

@@ -5,6 +5,7 @@ import { api, ApiError } from '@/api/client'
 import { CountryPicker } from '@/components/CountryPicker'
 import { RowActionsMenu } from '@/components/RowActionsMenu'
 import { useAuth } from '@/context/AuthContext'
+import { useConfirm } from '@/context/ConfirmContext'
 import { useToast } from '@/context/ToastContext'
 import { applyDialCode } from '@/lib/countries'
 import { errorMessage, includesText, toNumber, unwrapList } from '@/lib/entity'
@@ -168,6 +169,7 @@ export default function QuotesPage() {
 
   const { canEdit, canDelete, canEmail } = useAuth()
   const { toast } = useToast()
+  const { confirm } = useConfirm()
   const [searchParams, setSearchParams] = useSearchParams()
 
   const [tab, setTab] = useState<Tab>(searchParams.get('tab') === 'offers' ? 'offers' : 'quotations')
@@ -186,10 +188,16 @@ export default function QuotesPage() {
   const [qForm, setQForm] = useState<QForm>(EMPTY_Q)
   const [clientSearch, setClientSearch] = useState('')
   const [qSaving, setQSaving] = useState(false)
+  /** Client IDs linked to the quotation product — shown first and auto-selected. */
+  const [quoteLinkedClientIds, setQuoteLinkedClientIds] = useState<string[]>([])
+  /** Supplier IDs linked to the quotation product — used to prefer matching offers. */
+  const [quoteLinkedSupplierIds, setQuoteLinkedSupplierIds] = useState<string[]>([])
 
   const [oOpen, setOOpen] = useState(false)
   const [oForm, setOForm] = useState<OForm>(EMPTY_O)
   const [oSaving, setOSaving] = useState(false)
+  /** Supplier IDs linked to the offer product — shown first and auto-selected. */
+  const [offerLinkedSupplierIds, setOfferLinkedSupplierIds] = useState<string[]>([])
 
   const [ncOpen, setNcOpen] = useState(false)
   const [ncForm, setNcForm] = useState<NcForm>(EMPTY_NC)
@@ -248,10 +256,101 @@ export default function QuotesPage() {
 
   const productMap = useMemo(() => new Map(products.map((p) => [p._id, p])), [products])
 
-  const offersForProduct = useMemo(
-    () => offers.filter((o) => !qForm.productId || idOf(o.product) === qForm.productId),
-    [offers, qForm.productId],
+  const quoteLinkedClientSet = useMemo(() => new Set(quoteLinkedClientIds), [quoteLinkedClientIds])
+  const quoteLinkedSupplierSet = useMemo(() => new Set(quoteLinkedSupplierIds), [quoteLinkedSupplierIds])
+  const offerLinkedSupplierSet = useMemo(() => new Set(offerLinkedSupplierIds), [offerLinkedSupplierIds])
+
+  /** Offers for the selected product; linked-supplier offers listed first. */
+  const offersForProduct = useMemo(() => {
+    const list = offers.filter((o) => !qForm.productId || idOf(o.product) === qForm.productId)
+    if (!quoteLinkedSupplierIds.length) return list
+    return [...list].sort((a, b) => {
+      const aLinked = quoteLinkedSupplierSet.has(idOf(a.supplier)) ? 0 : 1
+      const bLinked = quoteLinkedSupplierSet.has(idOf(b.supplier)) ? 0 : 1
+      if (aLinked !== bLinked) return aLinked - bLinked
+      return new Date(b.createdAt || 0).getTime() - new Date(a.createdAt || 0).getTime()
+    })
+  }, [offers, qForm.productId, quoteLinkedSupplierIds.length, quoteLinkedSupplierSet])
+
+  /** Clients sorted with product-linked ones first. */
+  const clientsForQuote = useMemo(() => {
+    return [...clients].sort((a, b) => {
+      const aLinked = quoteLinkedClientSet.has(a._id) ? 0 : 1
+      const bLinked = quoteLinkedClientSet.has(b._id) ? 0 : 1
+      if (aLinked !== bLinked) return aLinked - bLinked
+      return (a.companyName || '').localeCompare(b.companyName || '', undefined, { sensitivity: 'base' })
+    })
+  }, [clients, quoteLinkedClientSet])
+
+  /** Suppliers sorted with product-linked ones first (offer form). */
+  const suppliersForOffer = useMemo(() => {
+    return [...suppliers].sort((a, b) => {
+      const aLinked = offerLinkedSupplierSet.has(a._id) ? 0 : 1
+      const bLinked = offerLinkedSupplierSet.has(b._id) ? 0 : 1
+      if (aLinked !== bLinked) return aLinked - bLinked
+      return (a.companyName || '').localeCompare(b.companyName || '', undefined, { sensitivity: 'base' })
+    })
+  }, [suppliers, offerLinkedSupplierSet])
+
+  type ClientLinkRow = { clientId?: Client | string | null }
+  type SupplierLinkRow = { supplierId?: Supplier | string | null }
+
+  const applyQuoteProductLinks = useCallback(
+    async (productId: string, opts?: { keepClientIds?: boolean; keepOfferId?: boolean }) => {
+      if (!productId) {
+        setQuoteLinkedClientIds([])
+        setQuoteLinkedSupplierIds([])
+        return
+      }
+      try {
+        const [clientLinks, supplierLinks] = await Promise.all([
+          api<ClientLinkRow[]>(`/api/products/${productId}/linked-clients`),
+          api<SupplierLinkRow[]>(`/api/products/${productId}/linked-suppliers`),
+        ])
+        const clientIds = (clientLinks || []).map((l) => idOf(l.clientId)).filter(Boolean)
+        const supplierIds = (supplierLinks || []).map((l) => idOf(l.supplierId)).filter(Boolean)
+        setQuoteLinkedClientIds(clientIds)
+        setQuoteLinkedSupplierIds(supplierIds)
+
+        const preferredOffer =
+          offers.find(
+            (o) => idOf(o.product) === productId && supplierIds.includes(idOf(o.supplier)),
+          ) || offers.find((o) => idOf(o.product) === productId)
+
+        setQForm((f) => ({
+          ...f,
+          clientIds: opts?.keepClientIds ? f.clientIds : clientIds,
+          offerId: opts?.keepOfferId ? f.offerId : preferredOffer?._id || '',
+        }))
+      } catch {
+        setQuoteLinkedClientIds([])
+        setQuoteLinkedSupplierIds([])
+      }
+    },
+    [offers],
   )
+
+  const applyOfferProductLinks = useCallback(async (productId: string, keepSupplierId?: string) => {
+    if (!productId) {
+      setOfferLinkedSupplierIds([])
+      return [] as string[]
+    }
+    try {
+      const supplierLinks = await api<SupplierLinkRow[]>(`/api/products/${productId}/linked-suppliers`)
+      const supplierIds = (supplierLinks || []).map((l) => idOf(l.supplierId)).filter(Boolean)
+      setOfferLinkedSupplierIds(supplierIds)
+      const nextSupplier =
+        (keepSupplierId && supplierIds.includes(keepSupplierId) && keepSupplierId) ||
+        supplierIds[0] ||
+        keepSupplierId ||
+        ''
+      setOForm((f) => ({ ...f, productId, supplierId: nextSupplier }))
+      return supplierIds
+    } catch {
+      setOfferLinkedSupplierIds([])
+      return [] as string[]
+    }
+  }, [])
 
   const openQuoteCreate = useCallback(
     (prefill: Partial<QForm> = {}) => {
@@ -264,11 +363,19 @@ export default function QuotesPage() {
         ...prefill,
       })
       setClientSearch('')
+      setQuoteLinkedClientIds([])
+      setQuoteLinkedSupplierIds([])
       setQOpen(true)
       setOOpen(false)
       setTab('quotations')
+      if (prefill.productId) {
+        void applyQuoteProductLinks(prefill.productId, {
+          keepClientIds: Array.isArray(prefill.clientIds) && prefill.clientIds.length > 0,
+          keepOfferId: Boolean(prefill.offerId),
+        })
+      }
     },
-    [productMap, canEmail],
+    [productMap, canEmail, applyQuoteProductLinks],
   )
 
   useEffect(() => {
@@ -300,9 +407,11 @@ export default function QuotesPage() {
       ...f,
       productId,
       offerId: '',
+      clientIds: [],
       hsCode: product?.hsCode || f.hsCode,
       ...taxesFromProduct(product),
     }))
+    void applyQuoteProductLinks(productId)
   }
 
   function onOfferChange(id: string) {
@@ -318,8 +427,8 @@ export default function QuotesPage() {
 
   const visibleClients = useMemo(() => {
     const q = clientSearch.trim().toLowerCase()
-    return clients.filter((c) => !q || (c.companyName || '').toLowerCase().includes(q))
-  }, [clients, clientSearch])
+    return clientsForQuote.filter((c) => !q || (c.companyName || '').toLowerCase().includes(q))
+  }, [clientsForQuote, clientSearch])
 
   const allVisibleSelected =
     visibleClients.length > 0 && visibleClients.every((c) => qForm.clientIds.includes(c._id))
@@ -397,7 +506,12 @@ export default function QuotesPage() {
   }
 
   async function onQuoteDelete(q: QuotationRow) {
-    if (!window.confirm('Delete this quotation?')) return
+    if (!(await confirm({
+      title: 'Delete quotation?',
+      message: 'Are you sure you want to delete this quotation? This cannot be undone.',
+      confirmLabel: 'Yes, Delete',
+      tone: 'danger',
+    }))) return
     try {
       await api(`/api/quotations/${q._id}`, { method: 'DELETE' })
       toast('Quotation deleted', 'success')
@@ -409,9 +523,20 @@ export default function QuotesPage() {
 
   function openOfferCreate() {
     setOForm(EMPTY_O)
+    setOfferLinkedSupplierIds([])
     setOOpen(true)
     setTab('offers')
     setQOpen(false)
+  }
+
+  function onOfferProductChange(productId: string) {
+    if (!productId) {
+      setOForm((f) => ({ ...f, productId: '', supplierId: '' }))
+      setOfferLinkedSupplierIds([])
+      return
+    }
+    setOForm((f) => ({ ...f, productId }))
+    void applyOfferProductLinks(productId)
   }
 
   async function onOfferSubmit(e: FormEvent) {
@@ -457,7 +582,12 @@ export default function QuotesPage() {
   }
 
   async function onOfferDelete(o: OfferRow) {
-    if (!window.confirm('Delete this offer?')) return
+    if (!(await confirm({
+      title: 'Delete offer?',
+      message: 'Are you sure you want to delete this offer? This cannot be undone.',
+      confirmLabel: 'Yes, Delete',
+      tone: 'danger',
+    }))) return
     try {
       await api(`/api/offers/${o._id}`, { method: 'DELETE' })
       toast('Offer deleted', 'success')
@@ -665,6 +795,9 @@ export default function QuotesPage() {
               </div>
               <div className="quotation-client-box">
                 <label>Client(s) – select one or more</label>
+                <small className="form-hint" style={{ display: 'block', marginBottom: 6 }}>
+                  Linked clients for the product are listed first and selected automatically
+                </small>
                 <input
                   type="text"
                   id="quotationClientSearch"
@@ -687,14 +820,15 @@ export default function QuotesPage() {
                     <label htmlFor="quotationSelectAllClients">Select all clients</label>
                   </div>
                   <div id="quotationClientCheckboxes">
-                    {clients.map((c) => {
+                    {clientsForQuote.map((c) => {
+                      const linked = quoteLinkedClientSet.has(c._id)
                       const hidden =
                         clientSearch.trim() !== '' &&
                         !(c.companyName || '').toLowerCase().includes(clientSearch.trim().toLowerCase())
                       return (
                         <div
                           key={c._id}
-                          className={`client-checkbox-item${hidden ? ' quotation-client-hidden' : ''}`}
+                          className={`client-checkbox-item${hidden ? ' quotation-client-hidden' : ''}${linked ? ' is-linked' : ''}`}
                         >
                           <input
                             type="checkbox"
@@ -703,7 +837,10 @@ export default function QuotesPage() {
                             checked={qForm.clientIds.includes(c._id)}
                             onChange={() => toggleClient(c._id)}
                           />
-                          <label htmlFor={`client-cb-${c._id}`}>{c.companyName}</label>
+                          <label htmlFor={`client-cb-${c._id}`}>
+                            {c.companyName}
+                            {linked ? <span className="form-hint"> · linked</span> : null}
+                          </label>
                         </div>
                       )
                     })}
@@ -735,14 +872,18 @@ export default function QuotesPage() {
                   onChange={(e) => onOfferChange(e.target.value)}
                 >
                   <option value="">None</option>
-                  {offersForProduct.map((o) => (
-                    <option key={o._id} value={o._id}>
-                      {nameOf(o.supplier)} – {nameOf(o.product)} ({formatDate(o.createdAt)})
-                    </option>
-                  ))}
+                  {offersForProduct.map((o) => {
+                    const linked = quoteLinkedSupplierSet.has(idOf(o.supplier))
+                    return (
+                      <option key={o._id} value={o._id}>
+                        {linked ? '★ ' : ''}
+                        {nameOf(o.supplier)} – {nameOf(o.product)} ({formatDate(o.createdAt)})
+                      </option>
+                    )
+                  })}
                 </select>
                 <small style={{ color: '#888', display: 'block', marginTop: 4 }}>
-                  Link to a supplier offer for reference
+                  Linked-supplier offers appear first when a product is selected
                 </small>
               </div>
             </div>
@@ -1121,7 +1262,7 @@ export default function QuotesPage() {
                   id="offerProduct"
                   required
                   value={oForm.productId}
-                  onChange={(e) => setOForm({ ...oForm, productId: e.target.value })}
+                  onChange={(e) => onOfferProductChange(e.target.value)}
                 >
                   <option value="">Select product</option>
                   {products.map((p) => (
@@ -1142,11 +1283,16 @@ export default function QuotesPage() {
                     onChange={(e) => setOForm({ ...oForm, supplierId: e.target.value })}
                   >
                     <option value="">Select supplier</option>
-                    {suppliers.map((s) => (
-                      <option key={s._id} value={s._id}>
-                        {s.companyName}
-                      </option>
-                    ))}
+                    {suppliersForOffer.map((s) => {
+                      const linked = offerLinkedSupplierSet.has(s._id)
+                      return (
+                        <option key={s._id} value={s._id}>
+                          {linked ? '★ ' : ''}
+                          {s.companyName}
+                          {linked ? ' (linked)' : ''}
+                        </option>
+                      )
+                    })}
                   </select>
                   <button
                     type="button"
@@ -1159,6 +1305,11 @@ export default function QuotesPage() {
                     New
                   </button>
                 </div>
+                {oForm.productId ? (
+                  <small className="form-hint" style={{ display: 'block', marginTop: 4 }}>
+                    Linked suppliers appear first and are selected automatically
+                  </small>
+                ) : null}
               </div>
             </div>
             <div className="form-row" style={{ marginTop: 16 }}>

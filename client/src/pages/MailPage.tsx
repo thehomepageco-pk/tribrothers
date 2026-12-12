@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react'
 import { useSearchParams } from 'react-router-dom'
 import { api } from '@/api/client'
 import { useAuth } from '@/context/AuthContext'
+import { useConfirm } from '@/context/ConfirmContext'
 import { useToast } from '@/context/ToastContext'
 import { useDebouncedValue } from '@/hooks/useDebouncedValue'
 import { errorMessage, includesText, unwrapList } from '@/lib/entity'
@@ -105,6 +106,7 @@ export default function MailPage() {
 
   const { canEmail } = useAuth()
   const { toast } = useToast()
+  const { confirm } = useConfirm()
   const [params] = useSearchParams()
 
   const urlType: RecipientType = params.get('recipientType') === 'client' ? 'client' : 'supplier'
@@ -413,11 +415,14 @@ export default function MailPage() {
       if (!(effectiveFields.subjectLine || '').trim()) return toast('Enter an email subject', 'error')
       if (!(effectiveFields.customMessage || '').trim()) return toast('Write the email body', 'error')
     }
-    if (
-      selectedRows.length > 1 &&
-      !window.confirm(`Send this email to ${selectedRows.length} recipients?`)
-    ) {
-      return
+    if (selectedRows.length > 1) {
+      const ok = await confirm({
+        title: 'Send email?',
+        message: `Send this email to ${selectedRows.length} recipients?`,
+        confirmLabel: 'Yes, Send',
+        tone: 'primary',
+      })
+      if (!ok) return
     }
     setSending(true)
     try {

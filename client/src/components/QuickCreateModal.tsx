@@ -3,6 +3,7 @@ import { api, apiForm, ApiError } from '@/api/client'
 import { ContactsEditor, emptyContact } from '@/components/ContactsEditor'
 import { CountryPicker } from '@/components/CountryPicker'
 import { Modal } from '@/components/ui/Modal'
+import { useConfirm } from '@/context/ConfirmContext'
 import { useToast } from '@/context/ToastContext'
 import { cleanContacts, errorMessage, unwrapList } from '@/lib/entity'
 import type { Broker, Client, ContactPerson, Product, Supplier } from '@/types'
@@ -165,6 +166,7 @@ export function QuickCreateModal({
   initialName?: string
 }) {
   const { toast } = useToast()
+  const { confirm } = useConfirm()
   const [saving, setSaving] = useState(false)
 
   const [client, setClient] = useState<ClientFields>(() =>
@@ -316,7 +318,13 @@ export function QuickCreateModal({
       return await apiForm<unknown>(endpoint, build(false), 'POST')
     } catch (err) {
       if (err instanceof ApiError && err.status === 409) {
-        if (!window.confirm(`${err.message}. Create it anyway?`)) throw err
+        const createAnyway = await confirm({
+          title: 'Duplicate found?',
+          message: err.message,
+          confirmLabel: 'Create anyway',
+          tone: 'primary',
+        })
+        if (!createAnyway) throw err
         return await apiForm<unknown>(endpoint, build(true), 'POST')
       }
       throw err
@@ -583,6 +591,7 @@ export function QuickCreateModal({
                     type="file"
                     onChange={(e) => setNtnFile(e.target.files?.[0] || null)}
                   />
+                  <small className="form-hint">Saved as ClientName-NTN</small>
                 </div>
               </div>
             </div>
@@ -684,12 +693,14 @@ export function QuickCreateModal({
                   />
                 </div>
                 <div className="field span-2">
-                  <label htmlFor={`${formId}-specs`}>Visiting card / specs file</label>
+                  <label htmlFor={`${formId}-specs`}>Visiting card</label>
                   <input
                     id={`${formId}-specs`}
                     type="file"
+                    accept="image/*,.pdf"
                     onChange={(e) => setSpecsFile(e.target.files?.[0] || null)}
                   />
+                  <small className="form-hint">Saved as SupplierName-VisitingCard</small>
                 </div>
               </div>
             </div>
@@ -817,7 +828,7 @@ export function QuickCreateModal({
                   />
                 </div>
                 <div className="field span-2">
-                  <label htmlFor={`${formId}-docs`}>Product specification documents</label>
+                  <label htmlFor={`${formId}-docs`}>Other documents</label>
                   <input
                     id={`${formId}-docs`}
                     type="file"
@@ -845,7 +856,10 @@ export function QuickCreateModal({
                       ))}
                     </ul>
                   ) : (
-                    <small className="form-hint">Optional — PDF, Office, or image files.</small>
+                    <small className="form-hint">
+                      Optional general files (saved as ProductName-Other-N). Supplier-specific specs are added when
+                      linking a supplier.
+                    </small>
                   )}
                 </div>
               </div>

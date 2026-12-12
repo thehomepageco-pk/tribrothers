@@ -7,6 +7,7 @@ import { CountryPicker } from '@/components/CountryPicker'
 import { SearchableSelect } from '@/components/SearchableSelect'
 import { RowActionsMenu } from '@/components/RowActionsMenu'
 import { useAuth } from '@/context/AuthContext'
+import { useConfirm } from '@/context/ConfirmContext'
 import { useToast } from '@/context/ToastContext'
 import { compareValues } from '@/lib/entity'
 import { formatDate, formatMoney, idOf, nameOf, toDateInput, withDisplayName } from '@/lib/utils'
@@ -184,6 +185,7 @@ export default function SalesContractsPage() {
 
   const { canEdit, canDelete } = useAuth()
   const { toast } = useToast()
+  const { confirm } = useConfirm()
   const navigate = useNavigate()
   const [searchParams, setSearchParams] = useSearchParams()
 
@@ -520,7 +522,16 @@ export default function SalesContractsPage() {
       setModalOpen(false)
       setEditing(null)
       await loadContracts()
-      if (!editing && savedId && window.confirm('Create an indent for this contract?')) {
+      if (
+        !editing &&
+        savedId &&
+        (await confirm({
+          title: 'Create an indent?',
+          message: 'Create an indent for this contract?',
+          confirmLabel: 'Yes, Continue',
+          tone: 'primary',
+        }))
+      ) {
         navigate(`/indents?contract=${encodeURIComponent(savedId)}&new=1`)
       }
     } catch (err) {
@@ -531,7 +542,12 @@ export default function SalesContractsPage() {
   }
 
   const handleDelete = async (c: Contract) => {
-    if (!window.confirm(`Delete sales contract ${c.contractNumber || ''}?`)) return
+    if (!(await confirm({
+      title: 'Delete sales contract?',
+      message: `Delete sales contract ${c.contractNumber || ''}? This cannot be undone.`,
+      confirmLabel: 'Yes, Delete',
+      tone: 'danger',
+    }))) return
     try {
       await api(`/api/sales-contracts/${c._id}`, { method: 'DELETE' })
       toast('Sales contract deleted', 'success')

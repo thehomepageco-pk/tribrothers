@@ -17,6 +17,7 @@ import { Info } from '@/components/ui/Info'
 import { Modal } from '@/components/ui/Modal'
 import { SortTh } from '@/components/ui/SortTh'
 import { useAuth } from '@/context/AuthContext'
+import { useConfirm } from '@/context/ConfirmContext'
 import { useToast } from '@/context/ToastContext'
 import { useSort } from '@/hooks/useSort'
 import { useSelection } from '@/hooks/useSelection'
@@ -48,6 +49,7 @@ type ProductLink = {
   notes?: string
   productInfoFile?: string
   packingImage?: string
+  documents?: string[]
   lastUpdated?: string
   priceHistory?: PriceHistoryEntry[]
 }
@@ -93,6 +95,7 @@ function formFromSupplier(s: Supplier): FormState {
 export default function SuppliersPage() {
   const { canEdit, canDelete, canEmail } = useAuth()
   const { toast } = useToast()
+  const { confirm } = useConfirm()
   const [searchParams, setSearchParams] = useSearchParams()
 
   const [suppliers, setSuppliers] = useState<Supplier[]>([])
@@ -193,7 +196,12 @@ export default function SuppliersPage() {
 
   async function deleteSelected() {
     if (!selection.count || bulkDeleting) return
-    if (!window.confirm(`Delete ${selection.count} selected supplier(s)? This cannot be undone.`)) return
+    if (!(await confirm({
+      title: 'Delete suppliers?',
+      message: `Delete ${selection.count} selected supplier(s)? This cannot be undone.`,
+      confirmLabel: 'Yes, Delete',
+      tone: 'danger',
+    }))) return
     setBulkDeleting(true)
     try {
       const res = await api<{ deleted?: number; message?: string }>('/api/suppliers/bulk-delete', {
@@ -274,6 +282,7 @@ export default function SuppliersPage() {
         fd.append('currency', d.currency.trim() || 'USD')
         if (d.MOQ.trim()) fd.append('MOQ', d.MOQ.trim())
         if (d.leadTime.trim()) fd.append('leadTime', d.leadTime.trim())
+        if (d.infoFile) fd.append('productInfoFile', d.infoFile)
         await apiForm<{ link?: { _id?: string } }>('/api/supplier-products', fd, 'POST')
       } catch {
         /* skip duplicates */
@@ -316,7 +325,13 @@ export default function SuppliersPage() {
           created = await apiForm<{ supplier?: Supplier }>('/api/suppliers', buildFormData(), 'POST')
         } catch (err) {
           if (err instanceof ApiError && err.status === 409) {
-            if (!window.confirm(`${err.message}. Create it anyway?`)) {
+            const createAnyway = await confirm({
+              title: 'Duplicate found?',
+              message: err.message,
+              confirmLabel: 'Create anyway',
+              tone: 'primary',
+            })
+            if (!createAnyway) {
               setSaving(false)
               return
             }
@@ -341,7 +356,13 @@ export default function SuppliersPage() {
   }
 
   async function onDelete(s: Supplier) {
-    if (!window.confirm(`Delete supplier “${s.companyName}”? This cannot be undone.`)) return
+    if (!(await confirm({
+      title: 'Delete supplier?',
+      message: `Are you sure you want to delete “${s.companyName}”? This cannot be undone.`,
+      detail: 'Linked product associations for this supplier will also be removed.',
+      confirmLabel: 'Yes, Delete',
+      tone: 'danger',
+    }))) return
     try {
       await api(`/api/suppliers/${s._id}`, { method: 'DELETE' })
       toast('Supplier deleted', 'success')
@@ -657,6 +678,7 @@ export default function SuppliersPage() {
                 accept="image/*,.pdf"
                 onChange={(e) => setFile(e.target.files?.[0] || null)}
               />
+              <small className="form-hint">Saved as SupplierName-VisitingCard</small>
             </div>
           </div>
           {editing?.productSpecsFile ? (
@@ -872,6 +894,7 @@ function SupplierDetail({
 }) {
   const { canEdit, canDelete, canEmail } = useAuth()
   const { toast } = useToast()
+  const { confirm } = useConfirm()
   const [supplier, setSupplier] = useState(initial)
 
   const [links, setLinks] = useState<ProductLink[]>([])
@@ -964,7 +987,12 @@ function SupplierDetail({
   }
 
   async function removeLink(l: ProductLink) {
-    if (!window.confirm(`Unlink ${nameOf(l.productId)} from this supplier?`)) return
+    if (!(await confirm({
+      title: 'Unlink product?',
+      message: `Unlink ${nameOf(l.productId)} from this supplier?`,
+      confirmLabel: 'Yes, Unlink',
+      tone: 'danger',
+    }))) return
     try {
       await api(`/api/supplier-products/${l._id}`, { method: 'DELETE' })
       toast('Link removed', 'success')
@@ -1070,7 +1098,7 @@ function SupplierDetail({
                   <th>MOQ</th>
                   <th>Lead time</th>
                   <th>Notes</th>
-                  <th>Info file</th>
+                  <th>Specification</th>
                   <th>Updated</th>
                   <th />
                 </tr>
@@ -1089,7 +1117,7 @@ function SupplierDetail({
                       <td>
                         {l.productInfoFile ? (
                           <a href={uploadUrl(l.productInfoFile)} target="_blank" rel="noreferrer" style={{ color: 'var(--accent)' }}>
-                            Open
+                            {displayFileName(l.productInfoFile)}
                           </a>
                         ) : (
                           '—'
@@ -1141,8 +1169,13 @@ function SupplierDetail({
               </div>
               <LinkFields form={addForm} onChange={setAddForm} />
               <div className="field span-2">
-                <label>Product info file (optional)</label>
-                <input type="file" onChange={(e) => setAddInfoFile(e.target.files?.[0] || null)} />
+                <label>Product specification document</label>
+                <input
+                  type="file"
+                  accept=".pdf,.doc,.docx,.xls,.xlsx,.png,.jpg,.jpeg"
+                  onChange={(e) => setAddInfoFile(e.target.files?.[0] || null)}
+                />
+                <small className="form-hint">Saved as ProductName-SupplierName</small>
               </div>
             </div>
             <div style={{ marginTop: 12 }}>

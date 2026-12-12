@@ -21,8 +21,11 @@ const supplierProductSchema = new mongoose.Schema(
     MOQ: { type: String },
     leadTime: { type: String },
     notes: { type: String },
-    productInfoFile: { type: String }, // supplier-provided product information document
-    packingImage: { type: String },    // product packing image per supplier
+    /** Primary product specification for this supplier link — stored as [ProductName]-[SupplierName].ext */
+    productInfoFile: { type: String },
+    /** Packing image — stored as [ProductName]-[SupplierName]-Packing.ext */
+    packingImage: { type: String },
+    /** Extra specification docs — stored as [ProductName]-[SupplierName]-Spec-N.ext */
     documents: [{ type: String }],
     lastUpdated: { type: Date, default: Date.now },
   },

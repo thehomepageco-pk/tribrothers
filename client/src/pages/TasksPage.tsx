@@ -6,6 +6,7 @@ import { RowActionsMenu } from '@/components/RowActionsMenu'
 import { TaskChat } from '@/components/TaskChat'
 import { Modal } from '@/components/ui/Modal'
 import { useAuth } from '@/context/AuthContext'
+import { useConfirm } from '@/context/ConfirmContext'
 import { useToast } from '@/context/ToastContext'
 import { formatDate, toDateInput } from '@/lib/utils'
 
@@ -32,6 +33,7 @@ const blank = {
 export default function TasksPage() {
   const { canEdit, canDelete, isAdmin } = useAuth()
   const { toast } = useToast()
+  const { confirm } = useConfirm()
   const qc = useQueryClient()
   const [params] = useSearchParams()
   const [formOpen, setFormOpen] = useState(params.get('new') === '1')
@@ -347,7 +349,15 @@ export default function TasksPage() {
                         {
                           label: 'Delete',
                           onClick: () => {
-                            if (window.confirm('Delete this task?')) delMut.mutate(t._id)
+                            void (async () => {
+                              const ok = await confirm({
+                                title: 'Delete task?',
+                                message: 'Are you sure you want to delete this task? This cannot be undone.',
+                                confirmLabel: 'Yes, Delete',
+                                tone: 'danger',
+                              })
+                              if (ok) delMut.mutate(t._id)
+                            })()
                           },
                           danger: true,
                           hidden: !canDelete,

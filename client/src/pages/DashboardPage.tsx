@@ -4,6 +4,7 @@ import { Link } from 'react-router-dom'
 import { api } from '@/api/client'
 import { OpsRingChart } from '@/components/OpsRingChart'
 import { useAuth } from '@/context/AuthContext'
+import { useConfirm } from '@/context/ConfirmContext'
 import { useToast } from '@/context/ToastContext'
 import { initials } from '@/lib/avatar'
 import { formatDate } from '@/lib/utils'
@@ -82,6 +83,7 @@ function centerOf(el: HTMLElement | null, board: HTMLElement | null) {
 export default function DashboardPage() {
   const { isAdmin, user, canDelete } = useAuth()
   const { toast } = useToast()
+  const { confirm } = useConfirm()
   const qc = useQueryClient()
   const boardRef = useRef<HTMLDivElement>(null)
   const itemRefs = useRef<Record<string, HTMLElement | null>>({})
@@ -490,10 +492,16 @@ export default function DashboardPage() {
               type="button"
               className="btn btn-secondary btn-sm"
               onClick={() => {
-                if (!notifs.length) return
-                if (window.confirm('Clear all notifications? This cannot be undone.')) {
-                  clearAll.mutate()
-                }
+                void (async () => {
+                  if (!notifs.length) return
+                  const ok = await confirm({
+                    title: 'Clear notifications?',
+                    message: 'Clear all notifications? This cannot be undone.',
+                    confirmLabel: 'Yes, Delete',
+                    tone: 'danger',
+                  })
+                  if (ok) clearAll.mutate()
+                })()
               }}
               disabled={clearAll.isPending || notifs.length === 0}
             >
@@ -841,7 +849,15 @@ export default function DashboardPage() {
                         type="button"
                         className="action-btn"
                         onClick={() => {
-                          if (window.confirm('Delete this completed task?')) deleteDone.mutate(t._id)
+                          void (async () => {
+                            const ok = await confirm({
+                              title: 'Delete task?',
+                              message: 'Delete this completed task? This cannot be undone.',
+                              confirmLabel: 'Yes, Delete',
+                              tone: 'danger',
+                            })
+                            if (ok) deleteDone.mutate(t._id)
+                          })()
                         }}
                       >
                         Delete

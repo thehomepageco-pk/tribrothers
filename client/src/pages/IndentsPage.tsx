@@ -7,6 +7,7 @@ import { QuickCreateModal, type QuickCreateType, type QuickCreatedEntity } from 
 import { RowActionsMenu } from '@/components/RowActionsMenu'
 import { SearchableSelect } from '@/components/SearchableSelect'
 import { useAuth } from '@/context/AuthContext'
+import { useConfirm } from '@/context/ConfirmContext'
 import { useToast } from '@/context/ToastContext'
 import { compareValues } from '@/lib/entity'
 import {
@@ -204,6 +205,7 @@ export default function IndentsPage() {
 
   const { canEdit, canDelete } = useAuth()
   const { toast } = useToast()
+  const { confirm } = useConfirm()
   const navigate = useNavigate()
   const [searchParams, setSearchParams] = useSearchParams()
 
@@ -643,7 +645,14 @@ export default function IndentsPage() {
       setEditing(null)
       await Promise.all([loadIndents(), loadContracts(), loadShipmentLinks()])
       if (!editing && savedId && !shipmentCountByIndent[savedId]) {
-        if (window.confirm('Create a shipment for this indent?')) {
+        if (
+          await confirm({
+            title: 'Create a shipment?',
+            message: 'Create a shipment for this indent?',
+            confirmLabel: 'Yes, Continue',
+            tone: 'primary',
+          })
+        ) {
           navigate(`/shipments?indent=${encodeURIComponent(savedId)}&new=1`)
         }
       }
@@ -655,7 +664,12 @@ export default function IndentsPage() {
   }
 
   const handleDelete = async (ind: Indent) => {
-    if (!window.confirm(`Delete indent ${ind.indentNumber || ''}?`)) return
+    if (!(await confirm({
+      title: 'Delete indent?',
+      message: `Delete indent ${ind.indentNumber || ''}? This cannot be undone.`,
+      confirmLabel: 'Yes, Delete',
+      tone: 'danger',
+    }))) return
     try {
       await api(`/api/indents/${ind._id}`, { method: 'DELETE' })
       toast('Indent deleted', 'success')

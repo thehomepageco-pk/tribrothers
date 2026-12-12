@@ -96,7 +96,7 @@
 
     let supplierSection = '<p class="form-hint">No supplier links.</p>';
     if (supplierLinks.length) {
-      supplierSection = `<table class="entity-detail-table"><thead><tr><th>Supplier</th><th>Notes</th><th>Product info file</th><th>Packing image</th></tr></thead><tbody>${supplierLinks.map((l) => `
+      supplierSection = `<table class="entity-detail-table"><thead><tr><th>Supplier</th><th>Notes</th><th>Specification</th><th>Packing image</th></tr></thead><tbody>${supplierLinks.map((l) => `
         <tr>
           <td>${val(l.supplierId?.companyName)}</td>
           <td>${val(l.notes)}</td>

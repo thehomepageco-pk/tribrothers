@@ -5,6 +5,7 @@ export function Field({
   htmlFor,
   required,
   hint,
+  error,
   className,
   children,
 }: {
@@ -12,17 +13,19 @@ export function Field({
   htmlFor?: string
   required?: boolean
   hint?: ReactNode
+  error?: ReactNode
   className?: string
   children: ReactNode
 }) {
   return (
-    <div className={`field ${className || ''}`.trim()}>
+    <div className={`field${error ? ' is-invalid' : ''}${className ? ` ${className}` : ''}`.trim()}>
       <label htmlFor={htmlFor}>
         {label}
         {required ? ' *' : ''}
       </label>
       {children}
-      {hint ? <small style={{ color: 'var(--text-muted)', fontSize: 12 }}>{hint}</small> : null}
+      {error ? <span className="field-error">{error}</span> : null}
+      {!error && hint ? <small className="form-hint">{hint}</small> : null}
     </div>
   )
 }
