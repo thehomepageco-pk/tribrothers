@@ -18,6 +18,8 @@ const shipmentSchema = new mongoose.Schema(
   {
     salesContract: { type: mongoose.Schema.Types.ObjectId, ref: 'SalesContract', required: true },
     indent: { type: mongoose.Schema.Types.ObjectId, ref: 'Indent' },
+    /** Optional — several shipments (lots) of the same indent may share one LC. */
+    letterOfCredit: { type: mongoose.Schema.Types.ObjectId, ref: 'LetterOfCredit' },
     shipmentNumber: { type: String, required: true, trim: true },
     status: { type: String, enum: SHIPMENT_STATUSES, default: 'Draft' },
     vesselName: { type: String, default: '', trim: true },
@@ -48,6 +50,7 @@ const shipmentSchema = new mongoose.Schema(
 shipmentSchema.index({ shipmentNumber: 1 }, { unique: true });
 shipmentSchema.index({ salesContract: 1 });
 shipmentSchema.index({ indent: 1 });
+shipmentSchema.index({ letterOfCredit: 1 });
 
 module.exports = mongoose.model('Shipment', shipmentSchema);
 module.exports.SHIPMENT_STATUSES = SHIPMENT_STATUSES;

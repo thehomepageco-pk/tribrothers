@@ -44,13 +44,29 @@ type LetterOfCredit = {
   createdAt?: string
 }
 
+type BankAccount = {
+  _id?: string
+  bankName?: string
+  swiftCode?: string
+  accountNumber?: string
+  bankAddress?: string
+  isDefault?: boolean
+}
+
 type FromIndentMeta = {
   indent?: LcIndentRef
   client?: { companyName?: string; name?: string } | null
-  supplier?: { companyName?: string; name?: string } | null
+  supplier?: { _id?: string; companyName?: string; name?: string } | null
+  supplierId?: string | null
   contractNumber?: string
   currency?: string
   supplierBank?: string
+  supplierBankAccountId?: string | null
+  bankAccounts?: BankAccount[]
+  bankName?: string
+  swiftCode?: string
+  accountNumber?: string
+  bankAddress?: string
 }
 
 type IndentOption = {
@@ -81,12 +97,16 @@ type FormState = {
   lcValue: string
   currency: string
   openingBank: string
-  supplierBank: string
+  supplierBankAccountId: string
+  bankName: string
+  swiftCode: string
+  accountNumber: string
+  bankAddress: string
   status: LcStatus
   notes: string
 }
 
-type Autofill = { client: string; supplier: string; contractNumber: string }
+type Autofill = { client: string; supplier: string; contractNumber: string; supplierId: string }
 
 const EMPTY_FORM: FormState = {
   indent: '',
@@ -96,14 +116,32 @@ const EMPTY_FORM: FormState = {
   lcValue: '',
   currency: 'USD',
   openingBank: '',
-  supplierBank: '',
+  supplierBankAccountId: '',
+  bankName: '',
+  swiftCode: '',
+  accountNumber: '',
+  bankAddress: '',
   status: 'Draft',
   notes: '',
 }
 
-const EMPTY_AUTOFILL: Autofill = { client: '', supplier: '', contractNumber: '' }
+const EMPTY_AUTOFILL: Autofill = { client: '', supplier: '', contractNumber: '', supplierId: '' }
 
 const dash = (v: string) => (v && v !== '—' ? v : '')
+
+function formatBankLabel(bank?: BankAccount | string | null) {
+  if (bank == null || bank === '') return ''
+  if (typeof bank === 'string') {
+    const s = bank.trim()
+    return !s || s === '[object Object]' ? '' : s
+  }
+  return [bank.bankName, bank.accountNumber].filter(Boolean).join(' — ')
+}
+
+function bankLabelDisplay(value?: string | null) {
+  const s = formatBankLabel(value || '')
+  return s || '—'
+}
 
 function indentRef(lc: LetterOfCredit): LcIndentRef | null {
   return lc.indent && typeof lc.indent === 'object' ? lc.indent : null
@@ -147,6 +185,9 @@ function statusBadgeClass(s?: string) {
 }
 
 function formFromLc(lc: LetterOfCredit): FormState {
+  const label = formatBankLabel(lc.supplierBank)
+  // Existing bad data was stored as the literal "[object Object]" — treat as empty.
+  const bankNameFromLabel = label.includes(' — ') ? label.split(' — ')[0] : label
   return {
     indent: idOf(lc.indent),
     lcNumber: lc.lcNumber || '',
@@ -155,7 +196,11 @@ function formFromLc(lc: LetterOfCredit): FormState {
     lcValue: lc.lcValue != null ? String(lc.lcValue) : '',
     currency: lc.currency || 'USD',
     openingBank: lc.openingBank || '',
-    supplierBank: lc.supplierBank || '',
+    supplierBankAccountId: idOf((lc as { supplierBankAccountId?: unknown }).supplierBankAccountId),
+    bankName: bankNameFromLabel,
+    swiftCode: '',
+    accountNumber: label.includes(' — ') ? label.split(' — ').slice(1).join(' — ') : '',
+    bankAddress: '',
     status: normalizeStatus(lc.status),
     notes: lc.notes || '',
   }
@@ -190,6 +235,7 @@ export default function LetterOfCreditPage() {
   const [editing, setEditing] = useState<LetterOfCredit | null>(null)
   const [form, setForm] = useState<FormState>(EMPTY_FORM)
   const [autofill, setAutofill] = useState<Autofill>(EMPTY_AUTOFILL)
+  const [banks, setBanks] = useState<BankAccount[]>([])
   const [metaLoading, setMetaLoading] = useState(false)
   const metaReq = useRef(0)
   const [newFiles, setNewFiles] = useState<File[]>([])
@@ -258,7 +304,7 @@ export default function LetterOfCreditPage() {
           supplierOf(lc),
           contractOf(lc),
           lc.openingBank,
-          lc.supplierBank,
+          formatBankLabel(lc.supplierBank),
           lc.currency,
           lc.status,
           lc.notes,
@@ -328,23 +374,106 @@ export default function LetterOfCreditPage() {
     setEditing(null)
     setForm(EMPTY_FORM)
     setAutofill(EMPTY_AUTOFILL)
+    setBanks([])
     setNewFiles([])
     setFormOpen(true)
   }, [])
 
-  const openEdit = useCallback((lc: LetterOfCredit) => {
-    metaReq.current += 1
-    setMetaLoading(false)
-    setEditing(lc)
-    setForm(formFromLc(lc))
+  const applyBankMeta = useCallback((meta: FromIndentMeta, keepManual = false) => {
+    const list = Array.isArray(meta.bankAccounts) ? meta.bankAccounts : []
+    setBanks(list)
+    const supplierId = idOf(meta.supplierId) || idOf(meta.supplier) || ''
     setAutofill({
-      client: customerOf(lc),
-      supplier: supplierOf(lc),
-      contractNumber: contractOf(lc),
+      client: dash(nameOf(meta.client)),
+      supplier: dash(nameOf(meta.supplier)),
+      contractNumber: meta.contractNumber || '',
+      supplierId,
     })
-    setNewFiles([])
-    setFormOpen(true)
+    setForm((f) => {
+      if (keepManual && (f.bankName.trim() || f.accountNumber.trim())) {
+        return {
+          ...f,
+          currency: meta.currency ? String(meta.currency).toUpperCase() : f.currency,
+        }
+      }
+      return {
+        ...f,
+        currency: meta.currency ? String(meta.currency).toUpperCase() : f.currency,
+        supplierBankAccountId: meta.supplierBankAccountId ? String(meta.supplierBankAccountId) : '',
+        bankName: meta.bankName || '',
+        swiftCode: meta.swiftCode || '',
+        accountNumber: meta.accountNumber || '',
+        bankAddress: meta.bankAddress || '',
+      }
+    })
   }, [])
+
+  const openEdit = useCallback(
+    (lc: LetterOfCredit) => {
+      metaReq.current += 1
+      setMetaLoading(false)
+      setEditing(lc)
+      setForm(formFromLc(lc))
+      setAutofill({
+        client: customerOf(lc),
+        supplier: supplierOf(lc),
+        contractNumber: contractOf(lc),
+        supplierId: '',
+      })
+      setBanks([])
+      setNewFiles([])
+      setFormOpen(true)
+      const indentId = idOf(lc.indent)
+      if (indentId) {
+        const reqId = ++metaReq.current
+        setMetaLoading(true)
+        void api<FromIndentMeta>(`/api/letters-of-credit/meta/from-indent/${encodeURIComponent(indentId)}`)
+          .then((meta) => {
+            if (reqId !== metaReq.current) return
+            const list = Array.isArray(meta.bankAccounts) ? meta.bankAccounts : []
+            setBanks(list)
+            const supplierId = idOf(meta.supplierId) || idOf(meta.supplier) || ''
+            setAutofill({
+              client: dash(nameOf(meta.client)) || customerOf(lc),
+              supplier: dash(nameOf(meta.supplier)) || supplierOf(lc),
+              contractNumber: meta.contractNumber || contractOf(lc),
+              supplierId,
+            })
+            // Prefer full bank fields from meta when the LC account matches; otherwise keep parsed label.
+            setForm((f) => {
+              const match = list.find((b) => idOf(b._id) === f.supplierBankAccountId)
+              if (match) {
+                return {
+                  ...f,
+                  bankName: match.bankName || f.bankName,
+                  swiftCode: match.swiftCode || '',
+                  accountNumber: match.accountNumber || f.accountNumber,
+                  bankAddress: match.bankAddress || '',
+                }
+              }
+              if (!f.bankName && !f.accountNumber) {
+                return {
+                  ...f,
+                  supplierBankAccountId: meta.supplierBankAccountId ? String(meta.supplierBankAccountId) : '',
+                  bankName: meta.bankName || '',
+                  swiftCode: meta.swiftCode || '',
+                  accountNumber: meta.accountNumber || '',
+                  bankAddress: meta.bankAddress || '',
+                }
+              }
+              return f
+            })
+          })
+          .catch(() => {
+            /* keep parsed form values */
+          })
+          .finally(() => {
+            if (reqId === metaReq.current) setMetaLoading(false)
+          })
+      }
+    },
+    [],
+  )
 
   useEffect(() => {
     if (searchParams.get('new') !== '1' || loading) return
@@ -355,10 +484,19 @@ export default function LetterOfCreditPage() {
   }, [searchParams, canEdit, loading, setSearchParams, openCreate])
 
   async function onIndentChange(indentId: string) {
-    setForm((f) => ({ ...f, indent: indentId }))
+    setForm((f) => ({
+      ...f,
+      indent: indentId,
+      supplierBankAccountId: '',
+      bankName: '',
+      swiftCode: '',
+      accountNumber: '',
+      bankAddress: '',
+    }))
     const reqId = ++metaReq.current
     if (!indentId) {
       setAutofill(EMPTY_AUTOFILL)
+      setBanks([])
       setMetaLoading(false)
       return
     }
@@ -368,24 +506,38 @@ export default function LetterOfCreditPage() {
         `/api/letters-of-credit/meta/from-indent/${encodeURIComponent(indentId)}`,
       )
       if (reqId !== metaReq.current) return
-      setAutofill({
-        client: dash(nameOf(meta.client)),
-        supplier: dash(nameOf(meta.supplier)),
-        contractNumber: meta.contractNumber || '',
-      })
-      setForm((f) => ({
-        ...f,
-        currency: meta.currency ? String(meta.currency).toUpperCase() : f.currency,
-        // Supplier bank belongs to the indent's supplier, so refresh it whenever the indent changes.
-        supplierBank: meta.supplierBank || '',
-      }))
+      applyBankMeta(meta)
     } catch (err) {
       if (reqId !== metaReq.current) return
       setAutofill(EMPTY_AUTOFILL)
+      setBanks([])
       toast(errorMessage(err, 'Could not load indent details'), 'error')
     } finally {
       if (reqId === metaReq.current) setMetaLoading(false)
     }
+  }
+
+  function onBankSelect(accountId: string) {
+    if (!accountId) {
+      setForm((f) => ({
+        ...f,
+        supplierBankAccountId: '',
+        bankName: '',
+        swiftCode: '',
+        accountNumber: '',
+        bankAddress: '',
+      }))
+      return
+    }
+    const found = banks.find((b) => idOf(b._id) === accountId)
+    setForm((f) => ({
+      ...f,
+      supplierBankAccountId: accountId,
+      bankName: found?.bankName || '',
+      swiftCode: found?.swiftCode || '',
+      accountNumber: found?.accountNumber || '',
+      bankAddress: found?.bankAddress || '',
+    }))
   }
 
   function buildFormData() {
@@ -397,7 +549,18 @@ export default function LetterOfCreditPage() {
     fd.append('lcValue', form.lcValue.trim())
     fd.append('currency', form.currency.trim().toUpperCase())
     fd.append('openingBank', form.openingBank.trim())
-    fd.append('supplierBank', form.supplierBank.trim())
+    fd.append('bankName', form.bankName.trim())
+    fd.append('swiftCode', form.swiftCode.trim())
+    fd.append('accountNumber', form.accountNumber.trim())
+    fd.append('bankAddress', form.bankAddress.trim())
+    if (form.supplierBankAccountId) fd.append('supplierBankAccountId', form.supplierBankAccountId)
+    fd.append(
+      'supplierBank',
+      formatBankLabel({
+        bankName: form.bankName.trim(),
+        accountNumber: form.accountNumber.trim(),
+      }),
+    )
     fd.append('status', form.status)
     fd.append('notes', form.notes.trim())
     for (const f of newFiles) fd.append('documents', f)
@@ -417,6 +580,12 @@ export default function LetterOfCreditPage() {
     }
     if (form.lcValue.trim() && Number.isNaN(Number(form.lcValue))) {
       toast('LC value must be a number', 'error')
+      return
+    }
+    const hasBankName = !!form.bankName.trim()
+    const hasAccount = !!form.accountNumber.trim()
+    if ((hasBankName || hasAccount) && !(hasBankName && hasAccount)) {
+      toast('Bank name and account number are both required to save a supplier bank.', 'error')
       return
     }
     setSaving(true)
@@ -698,14 +867,82 @@ export default function LetterOfCreditPage() {
               <label htmlFor="lcContract">Sales contract</label>
               <input type="text" id="lcContract" readOnly value={autofill.contractNumber} placeholder="—" />
             </div>
+          </div>
+        </div>
+
+        <div className="form-section">
+          <div className="form-section-title">Supplier bank details</div>
+          <p className="form-hint">
+            Saved against this supplier and reused on the next sales contract. Leave blank if no bank is on file yet —
+            enter a new bank here to link it to the supplier.
+          </p>
+          <div className="form-grid">
+            <div className="field span-2">
+              <label htmlFor="lcBankAccountSelect">Saved bank accounts</label>
+              <select
+                id="lcBankAccountSelect"
+                value={form.supplierBankAccountId}
+                onChange={(e) => onBankSelect(e.target.value)}
+                disabled={!form.indent || !autofill.supplierId}
+              >
+                <option value="">New / enter manually</option>
+                {banks.map((b) => (
+                  <option key={idOf(b._id)} value={idOf(b._id)}>
+                    {b.bankName || 'Bank'}
+                    {b.accountNumber ? ` · ${b.accountNumber}` : ''}
+                  </option>
+                ))}
+              </select>
+              {!form.indent ? (
+                <small className="form-hint">Select an indent first.</small>
+              ) : !autofill.supplierId ? (
+                <small className="form-hint">No supplier on this indent&apos;s sales contract.</small>
+              ) : banks.length === 0 ? (
+                <small className="form-hint">No saved banks yet — enter details below to add one.</small>
+              ) : null}
+            </div>
             <div className="field">
-              <label htmlFor="lcSupplierBank">Supplier bank</label>
+              <label htmlFor="lcBankName">Bank name</label>
               <input
                 type="text"
-                id="lcSupplierBank"
-                name="supplierBank"
-                value={form.supplierBank}
-                onChange={setText('supplierBank')}
+                id="lcBankName"
+                placeholder="Bank name"
+                disabled={!form.indent}
+                value={form.bankName}
+                onChange={setText('bankName')}
+              />
+            </div>
+            <div className="field">
+              <label htmlFor="lcSwiftCode">SWIFT code</label>
+              <input
+                type="text"
+                id="lcSwiftCode"
+                placeholder="SWIFT / BIC"
+                disabled={!form.indent}
+                value={form.swiftCode}
+                onChange={setText('swiftCode')}
+              />
+            </div>
+            <div className="field">
+              <label htmlFor="lcAccountNumber">Account number</label>
+              <input
+                type="text"
+                id="lcAccountNumber"
+                placeholder="Account number"
+                disabled={!form.indent}
+                value={form.accountNumber}
+                onChange={setText('accountNumber')}
+              />
+            </div>
+            <div className="field">
+              <label htmlFor="lcBankAddress">Bank address</label>
+              <input
+                type="text"
+                id="lcBankAddress"
+                placeholder="Bank address"
+                disabled={!form.indent}
+                value={form.bankAddress}
+                onChange={setText('bankAddress')}
               />
             </div>
           </div>
@@ -1081,7 +1318,7 @@ function LcDetail({
         </Info>
         <Info label="Currency">{lc.currency || '—'}</Info>
         <Info label="Opening bank">{lc.openingBank || '—'}</Info>
-        <Info label="Supplier bank">{lc.supplierBank || '—'}</Info>
+        <Info label="Supplier bank">{bankLabelDisplay(lc.supplierBank)}</Info>
         <Info label="LC shipment date">{formatDate(lc.lcShipmentDate)}</Info>
         <Info label="Negotiation date">{formatDate(lc.negotiationDate)}</Info>
         <Info label="Created">{formatDate(lc.createdAt)}</Info>

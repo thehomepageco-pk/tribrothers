@@ -126,6 +126,8 @@
     .ind-product-lines.visible { display: block; }
     .ind-product-lines ul { margin: 0; padding-left: 18px; }
     .ind-product-lines li { margin: 4px 0; font-size: 0.875rem; }
+    .ind-product-lines li.is-depleted { color: var(--danger, #b91c1c); }
+    .ind-lines-table tr.is-depleted-row td { opacity: 0.85; }
     @media (max-width: 900px) { .ind-form-row { grid-template-columns: 1fr; } }
 
 /* ---- from shipment.html ---- */
@@ -343,6 +345,7 @@
   max-width: 90%;
 }
 .task-chat-msg.is-mine { align-self: flex-end; background: var(--accent-soft, #eef2ff); }
+.task-chat-msg.is-pending { opacity: 0.72; }
 .task-chat-meta { display: flex; gap: 8px; align-items: baseline; font-size: 0.78rem; color: var(--text-muted, #64748b); }
 .task-chat-meta strong { color: var(--text, #0f172a); }
 .task-chat-body { white-space: pre-wrap; word-break: break-word; margin-top: 2px; }

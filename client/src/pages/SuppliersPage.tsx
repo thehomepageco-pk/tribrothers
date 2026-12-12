@@ -267,17 +267,14 @@ export default function SuppliersPage() {
         fd.append('productId', d.productId)
         fd.append('supplierId', supplierId)
         if (d.notes.trim()) fd.append('notes', d.notes.trim())
-        const res = await apiForm<{ link?: { _id?: string } }>('/api/supplier-products', fd, 'POST')
-        const hasPricing = d.supplierPrice !== '' || d.MOQ.trim() || d.leadTime.trim()
-        if (res?.link?._id && hasPricing) {
-          const put = new FormData()
-          if (d.supplierPrice !== '') put.append('supplierPrice', d.supplierPrice)
-          put.append('currency', d.currency.trim() || 'USD')
-          put.append('MOQ', d.MOQ.trim())
-          put.append('leadTime', d.leadTime.trim())
-          if (d.notes.trim()) put.append('notes', d.notes.trim())
-          await apiForm(`/api/supplier-products/${res.link._id}`, put, 'PUT')
+        if (d.supplierPrice !== '') {
+          fd.append('supplierPrice', d.supplierPrice)
+          fd.append('priceDate', d.priceDate || new Date().toISOString().slice(0, 10))
         }
+        fd.append('currency', d.currency.trim() || 'USD')
+        if (d.MOQ.trim()) fd.append('MOQ', d.MOQ.trim())
+        if (d.leadTime.trim()) fd.append('leadTime', d.leadTime.trim())
+        await apiForm<{ link?: { _id?: string } }>('/api/supplier-products', fd, 'POST')
       } catch {
         /* skip duplicates */
       }
@@ -852,9 +849,17 @@ type LinkForm = {
   MOQ: string
   leadTime: string
   notes: string
+  priceDate: string
 }
 
-const EMPTY_LINK: LinkForm = { supplierPrice: '', currency: 'USD', MOQ: '', leadTime: '', notes: '' }
+const EMPTY_LINK: LinkForm = {
+  supplierPrice: '',
+  currency: 'USD',
+  MOQ: '',
+  leadTime: '',
+  notes: '',
+  priceDate: new Date().toISOString().slice(0, 10),
+}
 
 function SupplierDetail({
   supplier: initial,
@@ -925,17 +930,6 @@ function SupplierDetail({
 
   const linkedIds = new Set(links.map((l) => idOf(l.productId)))
 
-  function linkFormData(f: LinkForm, infoFile: File | null) {
-    const fd = new FormData()
-    fd.append('notes', f.notes.trim())
-    if (f.supplierPrice !== '') fd.append('supplierPrice', f.supplierPrice)
-    fd.append('currency', f.currency.trim() || 'USD')
-    fd.append('MOQ', f.MOQ.trim())
-    fd.append('leadTime', f.leadTime.trim())
-    if (infoFile) fd.append('productInfoFile', infoFile)
-    return fd
-  }
-
   async function createLink() {
     if (!addProduct) return
     setBusy(true)
@@ -944,15 +938,17 @@ function SupplierDetail({
       fd.append('productId', addProduct)
       fd.append('supplierId', supplier._id)
       if (addForm.notes.trim()) fd.append('notes', addForm.notes.trim())
-      if (addInfoFile) fd.append('productInfoFile', addInfoFile)
-      const res = await apiForm<{ link?: ProductLink }>('/api/supplier-products', fd, 'POST')
-      // POST only stores notes/files; follow with PUT for pricing fields
-      const hasPricing = addForm.supplierPrice !== '' || addForm.MOQ.trim() || addForm.leadTime.trim()
-      if (res?.link?._id && hasPricing) {
-        await apiForm(`/api/supplier-products/${res.link._id}`, linkFormData(addForm, null), 'PUT')
+      if (addForm.supplierPrice !== '') {
+        fd.append('supplierPrice', addForm.supplierPrice)
+        fd.append('priceDate', addForm.priceDate || new Date().toISOString().slice(0, 10))
       }
+      fd.append('currency', addForm.currency.trim() || 'USD')
+      if (addForm.MOQ.trim()) fd.append('MOQ', addForm.MOQ.trim())
+      if (addForm.leadTime.trim()) fd.append('leadTime', addForm.leadTime.trim())
+      if (addInfoFile) fd.append('productInfoFile', addInfoFile)
+      await apiForm<{ link?: ProductLink }>('/api/supplier-products', fd, 'POST')
       setAddProduct('')
-      setAddForm(EMPTY_LINK)
+      setAddForm({ ...EMPTY_LINK, priceDate: new Date().toISOString().slice(0, 10) })
       setAddInfoFile(null)
       toast('Product linked', 'success')
       await loadLinks()
@@ -1194,6 +1190,15 @@ function LinkFields({ form, onChange }: { form: LinkForm; onChange: (f: LinkForm
           min="0"
           value={form.supplierPrice}
           onChange={(e) => onChange({ ...form, supplierPrice: e.target.value })}
+        />
+      </div>
+      <div className="field">
+        <label>Price effective date</label>
+        <input
+          type="date"
+          disabled={form.supplierPrice === ''}
+          value={form.priceDate}
+          onChange={(e) => onChange({ ...form, priceDate: e.target.value })}
         />
       </div>
       <div className="field">

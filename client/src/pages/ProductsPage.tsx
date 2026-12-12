@@ -119,6 +119,7 @@ export default function ProductsPage() {
   const [extraCategories, setExtraCategories] = useState<string[]>([])
   const [newFiles, setNewFiles] = useState<File[]>([])
   const [removeDocs, setRemoveDocs] = useState<string[]>([])
+  const [docsBusy, setDocsBusy] = useState(false)
   const [saving, setSaving] = useState(false)
   const [linkSuppliers, setLinkSuppliers] = useState<Supplier[]>([])
   const [linkClients, setLinkClients] = useState<Client[]>([])
@@ -272,17 +273,14 @@ export default function ProductsPage() {
         fd.append('productId', productId)
         fd.append('supplierId', d.supplierId)
         if (d.notes.trim()) fd.append('notes', d.notes.trim())
-        const res = await apiForm<{ link?: { _id?: string } }>('/api/supplier-products', fd, 'POST')
-        const hasPricing = d.supplierPrice !== '' || d.MOQ.trim() || d.leadTime.trim()
-        if (res?.link?._id && hasPricing) {
-          const put = new FormData()
-          if (d.supplierPrice !== '') put.append('supplierPrice', d.supplierPrice)
-          put.append('currency', d.currency.trim() || 'USD')
-          put.append('MOQ', d.MOQ.trim())
-          put.append('leadTime', d.leadTime.trim())
-          if (d.notes.trim()) put.append('notes', d.notes.trim())
-          await apiForm(`/api/supplier-products/${res.link._id}`, put, 'PUT')
+        if (d.supplierPrice !== '') {
+          fd.append('supplierPrice', d.supplierPrice)
+          fd.append('priceDate', d.priceDate || new Date().toISOString().slice(0, 10))
         }
+        fd.append('currency', d.currency.trim() || 'USD')
+        if (d.MOQ.trim()) fd.append('MOQ', d.MOQ.trim())
+        if (d.leadTime.trim()) fd.append('leadTime', d.leadTime.trim())
+        await apiForm<{ link?: { _id?: string } }>('/api/supplier-products', fd, 'POST')
       } catch {
         /* skip */
       }
@@ -428,6 +426,52 @@ export default function ProductsPage() {
   }
 
   const existingDocs = editing?.otherDocuments || []
+
+  async function formUploadDocs(files: FileList) {
+    if (!editing || !canEdit) {
+      setNewFiles((prev) => [...prev, ...Array.from(files)])
+      return
+    }
+    setDocsBusy(true)
+    try {
+      const fd = new FormData()
+      for (const f of Array.from(files)) fd.append('otherDocuments', f)
+      const res = await apiForm<{ product?: Product }>(`/api/products/${editing._id}`, fd, 'PUT')
+      const updated = res?.product
+      if (updated) {
+        setEditing(updated)
+        setProducts((prev) => prev.map((x) => (x._id === updated._id ? { ...x, ...updated } : x)))
+        if (detail?._id === updated._id) setDetail((d) => (d ? { ...d, ...updated } : d))
+      }
+      toast(files.length > 1 ? `${files.length} documents uploaded` : 'Document uploaded', 'success')
+    } catch (err) {
+      toast(errorMessage(err, 'Upload failed'), 'error')
+    } finally {
+      setDocsBusy(false)
+    }
+  }
+
+  async function formDeleteDoc(filename: string) {
+    if (!editing) return
+    if (!window.confirm(`Delete ${displayFileName(filename)}?`)) return
+    setDocsBusy(true)
+    try {
+      const res = await api<{ product?: Product }>(
+        `/api/products/${editing._id}/documents/${encodeURIComponent(displayFileName(filename))}`,
+        { method: 'DELETE' },
+      )
+      const docs = res?.product?.otherDocuments ?? (editing.otherDocuments || []).filter((f) => f !== filename)
+      const updated = { ...editing, otherDocuments: docs }
+      setEditing(updated)
+      setProducts((prev) => prev.map((x) => (x._id === editing._id ? { ...x, otherDocuments: docs } : x)))
+      if (detail?._id === editing._id) setDetail((d) => (d ? { ...d, otherDocuments: docs } : d))
+      toast('Document deleted', 'success')
+    } catch (err) {
+      toast(errorMessage(err, 'Delete failed'), 'error')
+    } finally {
+      setDocsBusy(false)
+    }
+  }
 
   useEffect(() => {
     document.title = 'Product Management'
@@ -659,17 +703,6 @@ export default function ProductsPage() {
                 onChange={(e) => setForm({ ...form, packing: e.target.value })}
               />
             </div>
-            <div className="field">
-              <label htmlFor="productFormOtherDocs">Other documents</label>
-              <input
-                type="file"
-                name="otherDocuments"
-                id="productFormOtherDocs"
-                multiple
-                accept=".pdf,.doc,.docx,.xls,.xlsx,.png,.jpg,.jpeg"
-                onChange={(e) => setNewFiles(Array.from(e.target.files || []))}
-              />
-            </div>
             <div className="field span-2">
               <label htmlFor="productFormProductNote">Product note</label>
               <textarea
@@ -718,27 +751,58 @@ export default function ProductsPage() {
               />
             </div>
           </div>
-          {editing && existingDocs.length > 0 ? (
-            <div className="existing-files-hint">
-              {existingDocs.map((f) => (
-                <label key={f} style={{ display: 'flex', gap: 8, alignItems: 'center', marginTop: 4 }}>
+          </div>
+
+          <div className="form-section">
+            <div className="form-section-title">Product specification documents</div>
+            {editing ? (
+              <DocumentManager
+                title="Uploaded documents"
+                documents={existingDocs}
+                canEdit={canEdit}
+                canDelete={canEdit}
+                uploading={docsBusy || saving}
+                onUpload={(files) => void formUploadDocs(files)}
+                onDelete={(filename) => void formDeleteDoc(filename)}
+              />
+            ) : (
+              <>
+                <div className="link-attach-row">
                   <input
-                    type="checkbox"
-                    checked={removeDocs.includes(f)}
-                    onChange={(e) =>
-                      setRemoveDocs((prev) =>
-                        e.target.checked ? [...prev, f] : prev.filter((x) => x !== f),
-                      )
-                    }
+                    type="file"
+                    name="otherDocuments"
+                    id="productFormOtherDocs"
+                    multiple
+                    accept=".pdf,.doc,.docx,.xls,.xlsx,.png,.jpg,.jpeg"
+                    disabled={!canEdit || saving}
+                    onChange={(e) => {
+                      const files = Array.from(e.target.files || [])
+                      if (files.length) setNewFiles((prev) => [...prev, ...files])
+                      e.target.value = ''
+                    }}
                   />
-                  <a href={uploadUrl(f)} target="_blank" rel="noreferrer">
-                    {displayFileName(f)}
-                  </a>
-                  <span className="form-hint">(tick to remove)</span>
-                </label>
-              ))}
-            </div>
-          ) : null}
+                </div>
+                {newFiles.length ? (
+                  <ul className="pending-files-list">
+                    {newFiles.map((f, i) => (
+                      <li key={`${f.name}-${i}`}>
+                        <span>{f.name}</span>
+                        <button
+                          type="button"
+                          className="action-btn delete-btn"
+                          disabled={saving}
+                          onClick={() => setNewFiles((prev) => prev.filter((_, idx) => idx !== i))}
+                        >
+                          Remove
+                        </button>
+                      </li>
+                    ))}
+                  </ul>
+                ) : (
+                  <p className="form-hint">Upload product specification documents (PDF, Office, or images).</p>
+                )}
+              </>
+            )}
           </div>
 
           {!editing ? (
@@ -754,7 +818,7 @@ export default function ProductsPage() {
           ) : null}
 
           <div className="form-actions">
-            <button type="submit" className="btn btn-sm" id="productSubmitBtn" disabled={saving || !canEdit}>
+            <button type="submit" className="btn btn-sm" id="productSubmitBtn" disabled={saving || docsBusy || !canEdit}>
               {saving ? 'Saving…' : 'Save product'}
             </button>
             <button
@@ -799,7 +863,7 @@ export default function ProductsPage() {
                 <th>HS Code</th>
                 <th>Taxes</th>
                 <th>Note</th>
-                <th>Other docs</th>
+                <th>Spec docs</th>
                 <th>Actions</th>
               </tr>
             </thead>
@@ -954,7 +1018,7 @@ function ProductDetail({
     setDocsBusy(true)
     try {
       const res = await api<{ product?: Product }>(
-        `/api/products/${product._id}/documents/${encodeURIComponent(filename)}`,
+        `/api/products/${product._id}/documents/${encodeURIComponent(displayFileName(filename))}`,
         { method: 'DELETE' },
       )
       onProductUpdated?.(
@@ -978,6 +1042,10 @@ function ProductDetail({
   const [clients, setClients] = useState<Client[]>([])
   const [supplierPick, setSupplierPick] = useState('')
   const [supplierNotes, setSupplierNotes] = useState('')
+  const [supplierPrice, setSupplierPrice] = useState('')
+  const [supplierCurrency, setSupplierCurrency] = useState('USD')
+  const [supplierPriceDate, setSupplierPriceDate] = useState(() => new Date().toISOString().slice(0, 10))
+  const [supplierMOQ, setSupplierMOQ] = useState('')
   const [clientPick, setClientPick] = useState('')
   const [clientNotes, setClientNotes] = useState('')
   const [busy, setBusy] = useState(false)
@@ -1023,9 +1091,19 @@ function ProductDetail({
       fd.append('productId', product._id)
       fd.append('supplierId', supplierPick)
       if (supplierNotes.trim()) fd.append('notes', supplierNotes.trim())
+      if (supplierPrice !== '') {
+        fd.append('supplierPrice', supplierPrice)
+        fd.append('priceDate', supplierPriceDate || new Date().toISOString().slice(0, 10))
+      }
+      fd.append('currency', supplierCurrency.trim() || 'USD')
+      if (supplierMOQ.trim()) fd.append('MOQ', supplierMOQ.trim())
       await apiForm('/api/supplier-products', fd, 'POST')
       setSupplierPick('')
       setSupplierNotes('')
+      setSupplierPrice('')
+      setSupplierCurrency('USD')
+      setSupplierPriceDate(new Date().toISOString().slice(0, 10))
+      setSupplierMOQ('')
       toast('Supplier linked', 'success')
       await loadLinks()
     } catch (err) {
@@ -1129,10 +1207,10 @@ function ProductDetail({
 
       <div style={{ marginBottom: 18 }}>
         <DocumentManager
-          title="Other documents"
+          title="Product specification documents"
           documents={product.otherDocuments || []}
           canEdit={canEdit}
-          canDelete={canDelete}
+          canDelete={canEdit}
           uploading={docsBusy}
           onUpload={(files) => void uploadDocuments(files)}
           onDelete={(filename) => void deleteDocument(filename)}
@@ -1202,29 +1280,75 @@ function ProductDetail({
               </div>
             )}
             {canEdit && (
-              <div className="link-attach-row">
-                <SearchableSelect
-                  aria-label="Supplier to link"
-                  placeholder="Link a supplier…"
-                  searchPlaceholder="Search suppliers…"
-                  value={supplierPick}
-                  onChange={setSupplierPick}
-                  options={suppliers
-                    .filter((s) => !linkedSupplierIds.has(s._id))
-                    .map((s) => ({ value: s._id, label: s.companyName || s._id }))}
-                />
-                <button type="button" className="action-btn" onClick={() => setQuickCreate('supplier')}>
-                  + New supplier
-                </button>
-                <input
-                  type="text"
-                  placeholder="Notes (optional)"
-                  value={supplierNotes}
-                  onChange={(e) => setSupplierNotes(e.target.value)}
-                />
-                <button type="button" className="btn" disabled={!supplierPick || busy} onClick={() => void addSupplierLink()}>
-                  Link supplier
-                </button>
+              <div style={{ marginTop: 14 }}>
+                <div className="form-grid">
+                  <div className="field span-2">
+                    <label>Supplier</label>
+                    <div className="select-with-new">
+                      <SearchableSelect
+                        aria-label="Supplier to link"
+                        placeholder="Link a supplier…"
+                        searchPlaceholder="Search suppliers…"
+                        value={supplierPick}
+                        onChange={setSupplierPick}
+                        options={suppliers
+                          .filter((s) => !linkedSupplierIds.has(s._id))
+                          .map((s) => ({ value: s._id, label: s.companyName || s._id }))}
+                      />
+                      <button type="button" className="action-btn" onClick={() => setQuickCreate('supplier')}>
+                        + New supplier
+                      </button>
+                    </div>
+                  </div>
+                  <div className="field">
+                    <label htmlFor="pd-sup-price">Price</label>
+                    <input
+                      id="pd-sup-price"
+                      type="number"
+                      step="any"
+                      min="0"
+                      value={supplierPrice}
+                      onChange={(e) => setSupplierPrice(e.target.value)}
+                    />
+                  </div>
+                  <div className="field">
+                    <label htmlFor="pd-sup-price-date">Price effective date</label>
+                    <input
+                      id="pd-sup-price-date"
+                      type="date"
+                      disabled={supplierPrice === ''}
+                      value={supplierPriceDate}
+                      onChange={(e) => setSupplierPriceDate(e.target.value)}
+                    />
+                  </div>
+                  <div className="field">
+                    <label htmlFor="pd-sup-currency">Currency</label>
+                    <input
+                      id="pd-sup-currency"
+                      value={supplierCurrency}
+                      onChange={(e) => setSupplierCurrency(e.target.value.toUpperCase())}
+                    />
+                  </div>
+                  <div className="field">
+                    <label htmlFor="pd-sup-moq">MOQ</label>
+                    <input id="pd-sup-moq" value={supplierMOQ} onChange={(e) => setSupplierMOQ(e.target.value)} />
+                  </div>
+                  <div className="field span-2">
+                    <label htmlFor="pd-sup-notes">Notes</label>
+                    <input
+                      id="pd-sup-notes"
+                      type="text"
+                      placeholder="Optional"
+                      value={supplierNotes}
+                      onChange={(e) => setSupplierNotes(e.target.value)}
+                    />
+                  </div>
+                </div>
+                <div style={{ marginTop: 12 }}>
+                  <button type="button" className="btn" disabled={!supplierPick || busy} onClick={() => void addSupplierLink()}>
+                    {busy ? 'Linking…' : 'Link supplier'}
+                  </button>
+                </div>
               </div>
             )}
           </div>

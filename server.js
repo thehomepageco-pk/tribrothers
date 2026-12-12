@@ -1889,10 +1889,30 @@ app.post('/api/supplier-products', canEdit, upload.fields([{ name: 'productInfoF
       packingImage = renameToProductSupplier(uploadsDir, f2.filename, productName, supplierName, path.extname(f2.originalname));
     }
 
+    const currency = (body.currency || 'USD').toString().trim().toUpperCase() || 'USD';
+    const priceRaw = body.supplierPrice;
+    const supplierPrice =
+      priceRaw !== undefined && priceRaw !== '' && Number.isFinite(Number(priceRaw)) ? Number(priceRaw) : null;
+    const priceHistory = [];
+    if (supplierPrice != null) {
+      const effectiveDate = body.priceDate ? new Date(body.priceDate) : new Date();
+      priceHistory.push({
+        price: supplierPrice,
+        currency,
+        effectiveDate: Number.isFinite(effectiveDate.getTime()) ? effectiveDate : new Date(),
+        note: String(body.priceNote || '').trim(),
+      });
+    }
+
     const link = new SupplierProduct({
       productId,
       supplierId,
       notes: body.notes || null,
+      supplierPrice,
+      currency,
+      MOQ: body.MOQ || null,
+      leadTime: body.leadTime || null,
+      priceHistory,
       productInfoFile: productInfoFile || undefined,
       packingImage: packingImage || undefined,
     });
@@ -2470,14 +2490,21 @@ app.put('/api/products/:id', canEdit, productFormUpload, async (req, res) => {
   }
 });
 
-app.delete('/api/products/:id/documents/:filename', canDelete, async (req, res) => {
+app.delete('/api/products/:id/documents/:filename', canEdit, async (req, res) => {
   try {
     const product = await Product.findById(req.params.id).select('name otherDocuments');
     if (!product) return res.status(404).json({ error: 'Product not found' });
-    const target = path.basename(String(req.params.filename || ''));
+    let raw = String(req.params.filename || '');
+    try {
+      raw = decodeURIComponent(raw);
+    } catch (_) {
+      /* keep raw */
+    }
+    const target = path.basename(raw);
     const before = normalizeDocList(product.otherDocuments);
-    if (!target || !before.includes(target)) return res.status(404).json({ error: 'Document not found on this product' });
-    product.otherDocuments = applyDocumentUpdates(before, [], [target], uploadsDir);
+    const match = before.find((f) => f === target || path.basename(f) === target);
+    if (!target || !match) return res.status(404).json({ error: 'Document not found on this product' });
+    product.otherDocuments = applyDocumentUpdates(before, [], [match], uploadsDir);
     await product.save();
     await logSessionEvent(req, 'UPDATE_PRODUCT', 'Product', product._id, {
       name: product.name,
@@ -4138,6 +4165,7 @@ function shipmentPopulate() {
   return [
     { path: 'salesContract', populate: [{ path: 'supplier', select: 'companyName' }, { path: 'productLines.product', select: 'name hsCode' }] },
     { path: 'indent', select: 'indentNumber indentDate sellingPricePerMt sellingPriceCurrency' },
+    { path: 'letterOfCredit', select: 'lcNumber status indent' },
     { path: 'lines.client', select: 'companyName' },
     { path: 'lines.product', select: 'name hsCode' },
   ];
@@ -4223,6 +4251,12 @@ function applyShipmentFields(target, body, contract, files, existing = null) {
   if (body.notes !== undefined || !existing) target.notes = String(body.notes || existing?.notes || '').trim();
   if (body.containerNumbers !== undefined || !existing) {
     target.containerNumbers = String(body.containerNumbers ?? existing?.containerNumbers ?? '').trim();
+  }
+  if (body.letterOfCredit !== undefined || body.letterOfCreditId !== undefined) {
+    const lcId = body.letterOfCredit ?? body.letterOfCreditId;
+    target.letterOfCredit = lcId ? lcId : null;
+  } else if (!existing) {
+    target.letterOfCredit = undefined;
   }
   if (body.lines !== undefined) target.lines = parseShipmentLines(body.lines);
 
@@ -4390,6 +4424,18 @@ app.post('/api/shipments', requirePermission('quotes'), canEdit, salesContractUp
       shipmentNumber,
     }, body, contract, req.files, null);
 
+    // LC (optional): multiple lots of the same indent may share one LC.
+    const lcId = body.letterOfCredit || body.letterOfCreditId;
+    if (lcId) {
+      const LetterOfCredit = require('./models/LetterOfCredit');
+      const lc = await LetterOfCredit.findById(lcId).select('indent lcNumber').lean();
+      if (!lc) return res.status(404).json({ error: 'Letter of credit not found' });
+      if (indentId && String(lc.indent) !== String(indentId)) {
+        return res.status(400).json({ error: 'Selected LC belongs to a different indent' });
+      }
+      payload.letterOfCredit = lc._id;
+    }
+
     // Multiple shipments (lots) per indent are allowed; the total is capped at the indent quantity.
     if (indentDoc) {
       if (body.shippedQuantity === undefined || body.shippedQuantity === '') {
@@ -4434,6 +4480,25 @@ app.put('/api/shipments/:id', requirePermission('quotes'), canEdit, salesContrac
 
     const contract = await SalesContract.findById(existing.salesContract);
     applyShipmentFields(existing, body, contract, req.files, existing);
+
+    const lcId = body.letterOfCredit !== undefined || body.letterOfCreditId !== undefined
+      ? (body.letterOfCredit ?? body.letterOfCreditId)
+      : undefined;
+    if (lcId !== undefined) {
+      if (!lcId) {
+        existing.letterOfCredit = undefined;
+      } else {
+        const LetterOfCredit = require('./models/LetterOfCredit');
+        const lc = await LetterOfCredit.findById(lcId).select('indent lcNumber').lean();
+        if (!lc) return res.status(404).json({ error: 'Letter of credit not found' });
+        const indentForLc = existing.indent;
+        if (indentForLc && String(lc.indent) !== String(indentForLc)) {
+          return res.status(400).json({ error: 'Selected LC belongs to a different indent' });
+        }
+        existing.letterOfCredit = lc._id;
+      }
+    }
+
     if (existing.indent && (indentId || body.lines !== undefined || body.shippedQuantity !== undefined)) {
       const indentDoc = await Indent.findById(existing.indent).populate('lines.product', 'name');
       if (indentDoc) {

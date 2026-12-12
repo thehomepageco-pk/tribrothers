@@ -232,6 +232,35 @@ input.input-duplicate-warning {
 .entity-detail-subtable { width: 100%; margin-top: 6px; }
 .entity-detail-subtable th { width: 110px; font-weight: 500; }
 .existing-files-hint { margin: 6px 0 12px; }
+.pending-files-list {
+  list-style: none;
+  margin: 8px 0 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.pending-files-list li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 6px 10px;
+  border: 1px solid var(--border-default, #e2e8f0);
+  border-radius: 6px;
+  font-size: 0.9rem;
+  word-break: break-all;
+}
+.select-with-new {
+  display: flex;
+  gap: 8px;
+  align-items: stretch;
+  flex-wrap: wrap;
+}
+.select-with-new > *:first-child {
+  flex: 1 1 200px;
+  min-width: 0;
+}
 .existing-file-row { display: flex; align-items: center; gap: 10px; margin: 4px 0; flex-wrap: wrap; }
 .existing-file-row.marked-remove { opacity: 0.55; }
 .existing-file-row.marked-remove a { text-decoration: line-through; }

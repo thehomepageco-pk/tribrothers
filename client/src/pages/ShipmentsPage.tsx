@@ -57,10 +57,18 @@ type ShipmentLine = {
   quantityUnit?: string
 }
 
+type LcOption = {
+  _id: string
+  lcNumber?: string
+  status?: string
+  indent?: { _id?: string; indentNumber?: string } | string | null
+}
+
 type Shipment = {
   _id: string
   salesContract?: unknown
   indent?: unknown
+  letterOfCredit?: LcOption | string | null
   shipmentNumber?: string
   status?: string
   shipmentType?: string
@@ -84,6 +92,7 @@ type Shipment = {
 
 type FormState = {
   indentId: string
+  letterOfCreditId: string
   shipmentNumber: string
   status: string
   shipmentType: string
@@ -122,6 +131,7 @@ const EPS = 0.0001
 function blankForm(shipmentNumber = ''): FormState {
   return {
     indentId: '',
+    letterOfCreditId: '',
     shipmentNumber,
     status: 'Draft',
     shipmentType: '',
@@ -137,6 +147,14 @@ function blankForm(shipmentNumber = ''): FormState {
     freeDays: '',
     notes: '',
   }
+}
+
+function lcIdOf(s: Shipment) {
+  return idOf(s.letterOfCredit)
+}
+
+function lcNumberOf(s: Shipment) {
+  return nameOf(s.letterOfCredit, ['lcNumber'])
 }
 
 function contractOf(ind?: IndentOption | null) {
@@ -177,6 +195,7 @@ export default function ShipmentsPage() {
 
   const [shipments, setShipments] = useState<Shipment[]>([])
   const [indents, setIndents] = useState<IndentOption[]>([])
+  const [lettersOfCredit, setLettersOfCredit] = useState<LcOption[]>([])
   const [loading, setLoading] = useState(true)
   const { search, setSearch, highlightId } = useUrlSearch()
   const [statusFilter, setStatusFilter] = useState('')
@@ -188,7 +207,6 @@ export default function ShipmentsPage() {
   const [form, setForm] = useState<FormState>(blankForm)
   /** indentLineId → quantity on this shipment (blank/0 = not on this shipment) */
   const [lineQty, setLineQty] = useState<Record<string, string>>({})
-  const [splitLot, setSplitLot] = useState(false)
   const [blFile, setBlFile] = useState<File | null>(null)
   const [docsFile, setDocsFile] = useState<File | null>(null)
   const [saving, setSaving] = useState(false)
@@ -210,16 +228,24 @@ export default function ShipmentsPage() {
     }
   }, [toast])
 
+  const loadLcs = useCallback(async () => {
+    try {
+      setLettersOfCredit(asList<LcOption>(await api<unknown>('/api/letters-of-credit')))
+    } catch {
+      setLettersOfCredit([])
+    }
+  }, [])
+
   useEffect(() => {
     let cancelled = false
     ;(async () => {
-      await Promise.all([loadShipments(), loadIndents()])
+      await Promise.all([loadShipments(), loadIndents(), loadLcs()])
       if (!cancelled) setLoading(false)
     })()
     return () => {
       cancelled = true
     }
-  }, [loadShipments, loadIndents])
+  }, [loadShipments, loadIndents, loadLcs])
 
   const indentById = useMemo(() => new Map(indents.map((i) => [i._id, i])), [indents])
   const selectedIndent = indentById.get(form.indentId) || null
@@ -296,10 +322,20 @@ export default function ShipmentsPage() {
     [indentById],
   )
 
+  const lcsForIndent = useCallback(
+    (indentId: string) =>
+      lettersOfCredit.filter((lc) => {
+        if (!indentId) return true
+        return idOf(lc.indent) === indentId
+      }),
+    [lettersOfCredit],
+  )
+
   const openEdit = useCallback((s: Shipment) => {
     setEditing(s)
     setForm({
       indentId: idOf(s.indent),
+      letterOfCreditId: lcIdOf(s),
       shipmentNumber: s.shipmentNumber || '',
       status: s.status || 'Draft',
       shipmentType: s.shipmentType || '',
@@ -320,18 +356,22 @@ export default function ShipmentsPage() {
       if (l.indentLineId) quantities[String(l.indentLineId)] = l.quantity != null ? fmtQty(l.quantity) : ''
     }
     setLineQty(quantities)
-    setSplitLot(false)
     setBlFile(null)
     setDocsFile(null)
     setModalOpen(true)
   }, [])
 
+  /**
+   * Start a new shipment. For a follow-up lot on the same indent, pass the indent id —
+   * quantities default to what is still left; vessel / B/L / dates stay blank so details
+   * are entered again for this lot.
+   */
   const openNew = useCallback(
-    (indentId?: string) => {
+    (indentId?: string, opts?: { keepLcId?: string }) => {
       const balance = indentId ? computeBalance(indentId) : null
       if (indentId && balance && balance.previousCount > 0 && balance.remainingMt <= EPS) {
         const ind = indentById.get(indentId)
-        toast('This indent is already fully shipped — showing its shipments.', 'info')
+        toast('This indent is already fully shipped — no more quantity left to ship.', 'error')
         if (ind?.indentNumber) setSearch(ind.indentNumber)
         return
       }
@@ -341,15 +381,31 @@ export default function ShipmentsPage() {
       if (indentId && indentById.has(indentId)) {
         quantities = remainingLineQty(balance)
         next = applyIndent(indentId, next, quantities, balance)
+        const matching = lcsForIndent(indentId)
+        if (opts?.keepLcId && matching.some((lc) => lc._id === opts.keepLcId)) {
+          next.letterOfCreditId = opts.keepLcId
+        } else if (matching.length === 1) {
+          next.letterOfCreditId = matching[0]._id
+        }
+        // Explicit blank lot details (do not carry vessel / B/L / dates from a prior lot).
+        next.vesselName = ''
+        next.blNumber = ''
+        next.containerNumbers = ''
+        next.shipmentDate = ''
+        next.eta = ''
+        next.freeDays = ''
+        next.notes =
+          balance && balance.previousCount > 0
+            ? `Lot ${balance.previousCount + 1} — remaining after earlier shipment(s).`
+            : ''
       }
       setForm(next)
       setLineQty(quantities)
-      setSplitLot(false)
       setBlFile(null)
       setDocsFile(null)
       setModalOpen(true)
     },
-    [applyIndent, computeBalance, indentById, nextNumber, setSearch, toast],
+    [applyIndent, computeBalance, indentById, lcsForIndent, nextNumber, setSearch, toast],
   )
 
   // ?new=1 and/or ?indent=<id> — start a new shipment (lot) for the indent
@@ -376,11 +432,25 @@ export default function ShipmentsPage() {
     setForm((f) => ({ ...f, [key]: value }))
 
   const onIndentChange = (indentId: string) => {
+    if (!indentId) {
+      setForm((f) => ({ ...f, indentId: '', letterOfCreditId: '' }))
+      setLineQty({})
+      return
+    }
     const balance = computeBalance(indentId, editing?._id)
+    if (!editing && balance && balance.previousCount > 0 && balance.remainingMt <= EPS) {
+      toast('This indent is already fully shipped — no quantity left.', 'error')
+      return
+    }
     const quantities = remainingLineQty(balance)
-    setForm((f) => applyIndent(indentId, f, quantities, balance))
+    const matching = lcsForIndent(indentId)
+    setForm((f) => {
+      const next = applyIndent(indentId, f, quantities, balance)
+      const keepLc = matching.some((lc) => lc._id === f.letterOfCreditId)
+      next.letterOfCreditId = keepLc ? f.letterOfCreditId : matching.length === 1 ? matching[0]._id : ''
+      return next
+    })
     setLineQty(quantities)
-    setSplitLot(false)
   }
 
   const onLineQtyChange = (id: string, value: string) => {
@@ -411,6 +481,7 @@ export default function ShipmentsPage() {
     !!indentBalance && effectiveShipmentMt > EPS && effectiveShipmentMt < indentBalance.remainingMt - EPS
   const lotNumber = (indentBalance?.previousCount || 0) + 1
   const leftAfterMt = indentBalance ? Math.max(0, indentBalance.remainingMt - effectiveShipmentMt) : 0
+  const lcOptionsForForm = form.indentId ? lcsForIndent(form.indentId) : lettersOfCredit
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault()
@@ -452,15 +523,16 @@ export default function ShipmentsPage() {
         quantityUnit: b.unit,
       }))
 
-    let notes = form.notes.trim()
-    if (splitLot && isPartial) {
-      const lotNote = `Lot ${lotNumber}${lotNumber === 1 ? ' of 2' : ''} — partial shipment; ${fmtQty(leftAfterMt)} MT remaining on indent ${selectedIndent?.indentNumber || ''}.`.trim()
-      if (!notes.includes(`Lot ${lotNumber}`)) notes = notes ? `${lotNote}\n${notes}` : lotNote
-    }
+    const notes = form.notes.trim()
+    const indentIdSaved = form.indentId
+    const lcKept = form.letterOfCreditId
+    const wasCreate = !editing
+    const willLeaveRemaining = wasCreate && isPartial
 
     const fd = new FormData()
     fd.append('indentId', form.indentId)
     if (salesContractId) fd.append('salesContractId', salesContractId)
+    fd.append('letterOfCreditId', form.letterOfCreditId || '')
     fd.append('shipmentNumber', form.shipmentNumber.trim())
     fd.append('status', form.status)
     fd.append('shipmentType', form.shipmentType)
@@ -500,7 +572,18 @@ export default function ShipmentsPage() {
       setModalOpen(false)
       setEditing(null)
       await loadShipments()
-      if (!editing && savedId && window.confirm('Create an invoice for this shipment?')) {
+
+      if (willLeaveRemaining && indentIdSaved) {
+        const makeNext = window.confirm(
+          `This shipment leaves ${fmtQty(leftAfterMt)} MT on indent ${selectedIndent?.indentNumber || ''}.\n\nCreate another shipment now for the remaining quantity? You will enter vessel, B/L, dates and other details again for that lot.`,
+        )
+        if (makeNext) {
+          openNew(indentIdSaved, { keepLcId: lcKept || undefined })
+          return
+        }
+      }
+
+      if (wasCreate && savedId && window.confirm('Create an invoice for this shipment?')) {
         navigate(`/invoices?shipment=${encodeURIComponent(savedId)}&new=1`)
       }
     } catch (err) {
@@ -531,6 +614,7 @@ export default function ShipmentsPage() {
         s.shipmentNumber,
         nameOf(s.indent, ['indentNumber']),
         nameOf(s.salesContract, ['contractNumber']),
+        lcNumberOf(s),
         s.vesselName,
         s.blNumber,
         s.containerNumbers,
@@ -682,7 +766,7 @@ export default function ShipmentsPage() {
                   const bal = indentRemaining.get(i._id)
                   const fullyShipped = !editing && !!bal && bal.previousCount > 0 && bal.remainingMt <= EPS
                   const lotHint = bal && bal.previousCount > 0 && !fullyShipped
-                    ? ` — ${fmtQty(bal.remainingMt)} MT left`
+                    ? ` — ${fmtQty(bal.remainingMt)} MT left (lot ${bal.previousCount + 1})`
                     : ''
                   return {
                     value: i._id,
@@ -693,6 +777,34 @@ export default function ShipmentsPage() {
                   }
                 })}
               />
+              <p className="form-hint" style={{ marginBottom: 0 }}>
+                You can create multiple shipments for the same indent while remaining quantity is greater than zero.
+                Each shipment needs its own vessel, B/L, dates and documents.
+              </p>
+            </div>
+          </div>
+
+          <div className="sh-form-row">
+            <div style={{ gridColumn: '1 / -1' }}>
+              <label htmlFor="sh-lc">Letter of credit</label>
+              <SearchableSelect
+                id="sh-lc"
+                disabled={!form.indentId}
+                placeholder={form.indentId ? 'Optional — select LC…' : 'Select an indent first…'}
+                searchPlaceholder="Search LC number…"
+                value={form.letterOfCreditId}
+                onChange={(letterOfCreditId) => setField('letterOfCreditId', letterOfCreditId)}
+                options={[
+                  { value: '', label: 'No LC' },
+                  ...lcOptionsForForm.map((lc) => ({
+                    value: lc._id,
+                    label: `${lc.lcNumber || lc._id}${lc.status ? ` (${lc.status})` : ''}`,
+                  })),
+                ]}
+              />
+              <p className="form-hint" style={{ marginBottom: 0 }}>
+                Several shipments of this indent can share the same LC.
+              </p>
             </div>
           </div>
 
@@ -900,18 +1012,17 @@ export default function ShipmentsPage() {
                 Indent total {fmtQty(indentBalance.totalMt)} MT · previously shipped{' '}
                 {fmtQty(indentBalance.shippedMt)} MT · remaining {fmtQty(indentBalance.remainingMt)} MT · this
                 shipment {fmtQty(effectiveShipmentMt)} MT
+                {indentBalance.previousCount > 0 ? ` · lot ${lotNumber}` : ''}
               </p>
               {isPartial ? (
-                <div className="form-hint" style={{ marginTop: 8 }}>
-                  <label className="checkbox-row" style={{ margin: 0 }}>
-                    <input type="checkbox" checked={splitLot} onChange={(e) => setSplitLot(e.target.checked)} />
-                    <span>
-                      {lotNumber === 1 ? 'Create as first of two lots' : `Mark as lot ${lotNumber} (partial shipment)`}
-                      {' — '}
-                      {fmtQty(leftAfterMt)} MT will stay open on the indent for the next shipment
-                    </span>
-                  </label>
-                </div>
+                <p className="form-hint" style={{ marginTop: 8, marginBottom: 0 }}>
+                  Partial shipment: after save, {fmtQty(leftAfterMt)} MT stays open on this indent. You can add another
+                  shipment for the balance and enter that lot&apos;s details separately (same or different LC).
+                </p>
+              ) : indentBalance.remainingMt <= EPS && indentBalance.previousCount > 0 && !editing ? (
+                <p className="form-hint" style={{ marginTop: 8, marginBottom: 0, color: 'var(--danger, #b91c1c)' }}>
+                  No quantity left on this indent.
+                </p>
               ) : null}
             </div>
           ) : null}
@@ -976,6 +1087,7 @@ export default function ShipmentsPage() {
               <tr>
                 <th>Shipment #</th>
                 <th>Indent</th>
+                <th>LC</th>
                 <th>Status</th>
                 <th>Vessel</th>
                 <th>B/L</th>
@@ -989,7 +1101,7 @@ export default function ShipmentsPage() {
             <tbody>
               {filtered.length === 0 ? (
                 <tr>
-                  <td colSpan={10}>
+                  <td colSpan={11}>
                     <div className="empty-state">
                       {shipments.length ? 'No shipments match your filters.' : 'No shipments yet.'}
                     </div>
@@ -998,6 +1110,9 @@ export default function ShipmentsPage() {
               ) : (
                 filtered.map((s) => {
                   const docs = s.shippingDocsFile || s.packingListFile
+                  const indentId = idOf(s.indent)
+                  const bal = indentId ? indentRemaining.get(indentId) : null
+                  const canShipMore = !!bal && bal.remainingMt > EPS
                   return (
                     <tr key={s._id}>
                       <td>
@@ -1007,6 +1122,7 @@ export default function ShipmentsPage() {
                         </div>
                       </td>
                       <td>{nameOf(s.indent, ['indentNumber'])}</td>
+                      <td>{lcNumberOf(s) || '—'}</td>
                       <td>
                         <span className={badgeClassForStatus(s.status)}>{s.status || 'Draft'}</span>
                       </td>
@@ -1037,6 +1153,12 @@ export default function ShipmentsPage() {
                               label: 'Docs',
                               hidden: !docs,
                               onClick: () => window.open(uploadUrl(docs!), '_blank'),
+                            },
+                            {
+                              label: 'Ship remaining',
+                              hidden: !canEdit || !canShipMore || !indentId,
+                              onClick: () =>
+                                openNew(indentId, { keepLcId: lcIdOf(s) || undefined }),
                             },
                             {
                               label: 'Invoice',

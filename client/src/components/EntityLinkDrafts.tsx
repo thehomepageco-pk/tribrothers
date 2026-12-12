@@ -2,6 +2,10 @@ import { useMemo, useState } from 'react'
 import { QuickCreateModal, type QuickCreateType } from '@/components/QuickCreateModal'
 import { SearchableSelect } from '@/components/SearchableSelect'
 
+function todayInput() {
+  return new Date().toISOString().slice(0, 10)
+}
+
 export type DraftSupplierLink = {
   supplierId: string
   notes: string
@@ -9,6 +13,7 @@ export type DraftSupplierLink = {
   currency: string
   MOQ: string
   leadTime: string
+  priceDate: string
 }
 
 export type DraftClientLink = {
@@ -23,6 +28,7 @@ export type DraftProductLink = {
   currency: string
   MOQ: string
   leadTime: string
+  priceDate: string
 }
 
 type Named = { _id: string; name?: string; companyName?: string }
@@ -105,7 +111,15 @@ export function ProductLinkDrafts({
               if (!supplierId) return
               onSupplierDrafts([
                 ...supplierDrafts,
-                { supplierId, notes: '', supplierPrice: '', currency: 'USD', MOQ: '', leadTime: '' },
+                {
+                  supplierId,
+                  notes: '',
+                  supplierPrice: '',
+                  currency: 'USD',
+                  MOQ: '',
+                  leadTime: '',
+                  priceDate: todayInput(),
+                },
               ])
               setSupplierId('')
             }}
@@ -141,6 +155,20 @@ export function ProductLinkDrafts({
                         onSupplierDrafts(
                           supplierDrafts.map((x) =>
                             x.supplierId === d.supplierId ? { ...x, supplierPrice: e.target.value } : x,
+                          ),
+                        )
+                      }
+                    />
+                    <input
+                      type="date"
+                      title="Price effective date"
+                      aria-label="Price effective date"
+                      value={d.priceDate}
+                      disabled={disabled || d.supplierPrice === ''}
+                      onChange={(e) =>
+                        onSupplierDrafts(
+                          supplierDrafts.map((x) =>
+                            x.supplierId === d.supplierId ? { ...x, priceDate: e.target.value } : x,
                           ),
                         )
                       }
@@ -323,7 +351,15 @@ export function ProductAttachmentDrafts({
             if (!productId) return
             onChange([
               ...drafts,
-              { productId, notes: '', supplierPrice: '', currency: 'USD', MOQ: '', leadTime: '' },
+              {
+                productId,
+                notes: '',
+                supplierPrice: '',
+                currency: 'USD',
+                MOQ: '',
+                leadTime: '',
+                priceDate: todayInput(),
+              },
             ])
             setProductId('')
           }}
@@ -361,6 +397,20 @@ export function ProductAttachmentDrafts({
                           onChange(
                             drafts.map((x) =>
                               x.productId === d.productId ? { ...x, supplierPrice: e.target.value } : x,
+                            ),
+                          )
+                        }
+                      />
+                      <input
+                        type="date"
+                        title="Price effective date"
+                        aria-label="Price effective date"
+                        value={d.priceDate}
+                        disabled={disabled || d.supplierPrice === ''}
+                        onChange={(e) =>
+                          onChange(
+                            drafts.map((x) =>
+                              x.productId === d.productId ? { ...x, priceDate: e.target.value } : x,
                             ),
                           )
                         }

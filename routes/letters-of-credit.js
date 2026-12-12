@@ -2,6 +2,7 @@ const express = require('express');
 const path = require('path');
 const LetterOfCredit = require('../models/LetterOfCredit');
 const Indent = require('../models/Indent');
+const Supplier = require('../models/Supplier');
 const { requirePermission } = require('../middleware/auth');
 const { applyDocumentUpdates, safeUnlink } = require('../lib/entity-documents');
 
@@ -23,23 +24,112 @@ module.exports = function createLcRouter({ upload, uploadsDir }) {
     return indent;
   }
 
+  function formatBankLabel(bank) {
+    if (bank == null || bank === '') return '';
+    if (typeof bank === 'string') {
+      const s = bank.trim();
+      return !s || s === '[object Object]' ? '' : s;
+    }
+    if (typeof bank === 'object') {
+      return [bank.bankName, bank.accountNumber].filter(Boolean).join(' — ');
+    }
+    return '';
+  }
+
+  function bankFieldsFromAccount(account) {
+    if (!account || typeof account !== 'object') {
+      return { bankName: '', swiftCode: '', accountNumber: '', bankAddress: '' };
+    }
+    return {
+      bankName: String(account.bankName || '').trim(),
+      swiftCode: String(account.swiftCode || '').trim(),
+      accountNumber: String(account.accountNumber || '').trim(),
+      bankAddress: String(account.bankAddress || '').trim(),
+    };
+  }
+
   function defaultSupplierBank(indent) {
     const supplier = indent?.salesContract?.supplier;
-    if (!supplier) return { supplierBank: '', supplierBankAccountId: null };
-    const accounts = supplier.bankAccounts || [];
+    const supplierId = supplier?._id || null;
+    const accounts = Array.isArray(supplier?.bankAccounts) ? supplier.bankAccounts : [];
+    const empty = {
+      supplierId,
+      supplierBank: '',
+      supplierBankAccountId: null,
+      bankAccounts: accounts,
+      ...bankFieldsFromAccount(null),
+    };
+    if (!supplier) return empty;
+
     const preferredId = indent?.salesContract?.supplierBankAccountId;
     const preferred =
       (preferredId && accounts.find((a) => String(a._id) === String(preferredId))) ||
       accounts.find((a) => a.isDefault) ||
-      accounts[0];
-    if (!preferred) {
+      accounts[0] ||
+      null;
+
+    if (preferred) {
+      const fields = bankFieldsFromAccount(preferred);
       return {
-        supplierBank: indent?.salesContract?.supplierBank || '',
-        supplierBankAccountId: null,
+        supplierId,
+        supplierBank: formatBankLabel(preferred),
+        supplierBankAccountId: preferred._id,
+        bankAccounts: accounts,
+        ...fields,
       };
     }
-    const label = [preferred.bankName, preferred.accountNumber].filter(Boolean).join(' — ');
-    return { supplierBank: label, supplierBankAccountId: preferred._id };
+
+    // Fall back to the contract's embedded bank snapshot (object), never String(object).
+    const contractBank = indent?.salesContract?.supplierBank;
+    const fields = bankFieldsFromAccount(contractBank);
+    const label = formatBankLabel(contractBank);
+    return {
+      supplierId,
+      supplierBank: label,
+      supplierBankAccountId: null,
+      bankAccounts: accounts,
+      ...fields,
+    };
+  }
+
+  /** Save bank details onto the supplier so sales contracts / future LCs can reuse them. */
+  async function upsertBankOnSupplier(supplierId, bankPayload, bankAccountId) {
+    const empty = { bankAccountId: bankAccountId || null, bank: bankPayload, label: formatBankLabel(bankPayload) };
+    if (!supplierId) return empty;
+    if (!bankPayload.bankName && !bankPayload.accountNumber) return empty;
+    const supplier = await Supplier.findById(supplierId);
+    if (!supplier) return empty;
+
+    let account = bankAccountId ? (supplier.bankAccounts || []).id(bankAccountId) : null;
+    if (!account && bankPayload.accountNumber) {
+      account = (supplier.bankAccounts || []).find(
+        (a) =>
+          String(a.accountNumber) === String(bankPayload.accountNumber) &&
+          String(a.bankName || '').toLowerCase() === String(bankPayload.bankName || '').toLowerCase(),
+      );
+    }
+    if (account) {
+      account.bankName = bankPayload.bankName || account.bankName;
+      account.swiftCode = bankPayload.swiftCode || account.swiftCode;
+      account.accountNumber = bankPayload.accountNumber || account.accountNumber;
+      account.bankAddress = bankPayload.bankAddress || account.bankAddress;
+    } else if (bankPayload.bankName && bankPayload.accountNumber) {
+      supplier.bankAccounts.push({
+        bankName: bankPayload.bankName,
+        swiftCode: bankPayload.swiftCode,
+        accountNumber: bankPayload.accountNumber,
+        bankAddress: bankPayload.bankAddress,
+        isDefault: !(supplier.bankAccounts || []).length,
+      });
+      account = supplier.bankAccounts[supplier.bankAccounts.length - 1];
+    }
+    if (!account) return empty;
+    await supplier.save();
+    return {
+      bankAccountId: account._id,
+      bank: bankFieldsFromAccount(account),
+      label: formatBankLabel(account),
+    };
   }
 
   router.get('/', requirePermission('quotes'), async (req, res) => {
@@ -116,6 +206,21 @@ module.exports = function createLcRouter({ upload, uploadsDir }) {
       if (!lcNumber) return res.status(400).json({ error: 'LC number is required' });
       const bank = defaultSupplierBank(indent);
       const documents = applyDocumentUpdates([], req.files, body.removeDocuments, uploadsDir);
+
+      const bankPayload = {
+        bankName: String(body.bankName || '').trim(),
+        swiftCode: String(body.swiftCode || '').trim(),
+        accountNumber: String(body.accountNumber || '').trim(),
+        bankAddress: String(body.bankAddress || '').trim(),
+      };
+      const savedBank = await upsertBankOnSupplier(
+        bank.supplierId,
+        bankPayload,
+        body.supplierBankAccountId || bank.supplierBankAccountId || null,
+      );
+      const supplierBankLabel =
+        savedBank.label || formatBankLabel(body.supplierBank) || bank.supplierBank || '';
+
       const doc = await LetterOfCredit.create({
         indent: indentId,
         lcNumber,
@@ -126,8 +231,8 @@ module.exports = function createLcRouter({ upload, uploadsDir }) {
           .trim()
           .toUpperCase(),
         openingBank: String(body.openingBank || '').trim(),
-        supplierBank: String(body.supplierBank || bank.supplierBank || '').trim(),
-        supplierBankAccountId: body.supplierBankAccountId || bank.supplierBankAccountId || null,
+        supplierBank: supplierBankLabel,
+        supplierBankAccountId: savedBank.bankAccountId || null,
         status: body.status || 'Draft',
         notes: String(body.notes || '').trim(),
         documents,
@@ -164,12 +269,35 @@ module.exports = function createLcRouter({ upload, uploadsDir }) {
       if (body.lcValue != null) existing.lcValue = Number(body.lcValue) || 0;
       if (body.currency != null) existing.currency = String(body.currency).trim().toUpperCase();
       if (body.openingBank != null) existing.openingBank = String(body.openingBank).trim();
-      if (body.supplierBank != null) existing.supplierBank = String(body.supplierBank).trim();
-      if (body.supplierBankAccountId !== undefined) {
-        existing.supplierBankAccountId = body.supplierBankAccountId || null;
-      }
       if (body.status != null) existing.status = body.status;
       if (body.notes != null) existing.notes = String(body.notes).trim();
+
+      const indentForBank = await hydrateFromIndent(existing.indent);
+      const bankMeta = defaultSupplierBank(indentForBank);
+      const bankPayload = {
+        bankName: String(body.bankName || '').trim(),
+        swiftCode: String(body.swiftCode || '').trim(),
+        accountNumber: String(body.accountNumber || '').trim(),
+        bankAddress: String(body.bankAddress || '').trim(),
+      };
+      if (body.bankName != null || body.accountNumber != null || body.supplierBankAccountId !== undefined) {
+        const savedBank = await upsertBankOnSupplier(
+          bankMeta.supplierId,
+          bankPayload,
+          body.supplierBankAccountId !== undefined
+            ? body.supplierBankAccountId || null
+            : existing.supplierBankAccountId || null,
+        );
+        if (savedBank.label || bankPayload.bankName || bankPayload.accountNumber) {
+          existing.supplierBank = savedBank.label || formatBankLabel(body.supplierBank) || '';
+          existing.supplierBankAccountId = savedBank.bankAccountId || null;
+        } else if (body.supplierBank != null) {
+          existing.supplierBank = formatBankLabel(body.supplierBank);
+        }
+      } else if (body.supplierBank != null) {
+        existing.supplierBank = formatBankLabel(body.supplierBank);
+      }
+
       existing.documents = applyDocumentUpdates(existing.documents, req.files, body.removeDocuments, uploadsDir);
       await existing.save();
       const populated = await LetterOfCredit.findById(existing._id)

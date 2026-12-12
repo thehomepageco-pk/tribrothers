@@ -141,11 +141,17 @@ function matchLineKey(lines: ContractLine[], contractLineId?: string, productId?
   return lines.length === 1 ? lineKeyOf(lines[0]) : ''
 }
 
-function blankLine(contractLines: ContractLine[], currency = 'USD'): LineForm {
+function blankLine(
+  contractLines: ContractLine[],
+  currency = 'USD',
+  /** When set, auto-select the sole contract line only if it still has remaining qty. */
+  hasQty?: (cl: ContractLine) => boolean,
+): LineForm {
   const only = contractLines.length === 1 ? contractLines[0] : null
+  const autoSelect = !!only && (!hasQty || hasQty(only))
   return {
     key: newKey(),
-    lineKey: only ? lineKeyOf(only) : '',
+    lineKey: autoSelect && only ? lineKeyOf(only) : '',
     quantityUnit: only?.quantityUnit || 'MT',
     quantity: '',
     sellingPrice: '',
@@ -315,6 +321,16 @@ export default function IndentsPage() {
     [ownAllocation],
   )
 
+  const hasRemainingQty = useCallback((cl: ContractLine) => availableFor(cl) > 0.0001, [availableFor])
+
+  const selectableContractLines = useMemo(
+    () => selectedContractLines.filter(hasRemainingQty),
+    [selectedContractLines, hasRemainingQty],
+  )
+
+  const noQtyLeftOnContract =
+    !!selectedContract && selectedContractLines.length > 0 && selectableContractLines.length === 0
+
   const indentQtyMt = useMemo(() => lines.reduce((sum, l) => sum + qtyMt(l.quantity, l.quantityUnit), 0), [lines])
 
   const marginCurrency = lines.find((l) => l.currency)?.currency || selectedContract?.priceCurrency || 'USD'
@@ -357,8 +373,9 @@ export default function IndentsPage() {
 
   const productLineOptionLabel = (cl: ContractLine, index: number) => {
     const name = productNameOf(cl, index)
-    const rem = `${fmtQty(availableFor(cl))} ${cl.quantityUnit || 'MT'} rem`
-    return `${name} · ${rem}`
+    const avail = availableFor(cl)
+    if (avail <= 0.0001) return `${name} · No quantity left`
+    return `${name} · ${fmtQty(avail)} ${cl.quantityUnit || 'MT'} rem`
   }
 
   const applyContract = useCallback(
@@ -372,7 +389,12 @@ export default function IndentsPage() {
           portOfShipment: base.portOfShipment || c?.portOfShipment || '',
           portOfDischarge: base.portOfDischarge || c?.portOfDischarge || '',
         },
-        lines: [blankLine(cls, c?.priceCurrency || 'USD')],
+        lines: [
+          blankLine(cls, c?.priceCurrency || 'USD', (cl) => {
+            const rem = cl.remainingQuantity != null ? toNum(cl.remainingQuantity) : toNum(cl.quantity)
+            return rem > 0.0001
+          }),
+        ],
       }
     },
     [contractById],
@@ -502,8 +524,40 @@ export default function IndentsPage() {
     setLines((prev) => prev.map((l) => (l.key === key ? { ...l, ...patch } : l)))
 
   const onLineProductChange = (key: string, lineKey: string) => {
+    if (!lineKey) {
+      updateLine(key, { lineKey: '', quantityUnit: 'MT' })
+      return
+    }
     const cl = selectedContractLines.find((x) => lineKeyOf(x) === lineKey)
-    updateLine(key, { lineKey, quantityUnit: cl?.quantityUnit || 'MT' })
+    if (!cl) return
+    if (!hasRemainingQty(cl)) {
+      toast(`No quantity left for “${productNameOf(cl)}” on this sales contract.`, 'error')
+      return
+    }
+    updateLine(key, { lineKey, quantityUnit: cl.quantityUnit || 'MT' })
+  }
+
+  const addProductLine = () => {
+    if (!selectedContract) {
+      toast('Select a sales contract first.', 'error')
+      return
+    }
+    if (noQtyLeftOnContract) {
+      toast('No quantity left on this sales contract — all products are fully allocated.', 'error')
+      return
+    }
+    if (selectableContractLines.length === 0) {
+      toast('No products with remaining quantity are available to add.', 'error')
+      return
+    }
+    setLines((p) => [
+      ...p,
+      blankLine(
+        selectedContractLines,
+        p[p.length - 1]?.currency || selectedContract.priceCurrency || 'USD',
+        hasRemainingQty,
+      ),
+    ])
   }
 
   const handleSubmit = async (e: FormEvent) => {
@@ -513,10 +567,17 @@ export default function IndentsPage() {
     if (!form.indentDate) return toast('Indent date is required.', 'error')
     if (!form.clientId) return toast('Select the client for this indent.', 'error')
     if (!lines.length) return toast('Add at least one product line.', 'error')
+    if (noQtyLeftOnContract) {
+      return toast('No quantity left on this sales contract — cannot save product lines.', 'error')
+    }
     for (let i = 0; i < lines.length; i++) {
       const l = lines[i]
       const label = lines.length > 1 ? `Product line ${i + 1}` : 'Product line'
       if (!l.lineKey) return toast(`${label}: select a product from the contract.`, 'error')
+      const cl = selectedContractLines.find((x) => lineKeyOf(x) === l.lineKey)
+      if (cl && !hasRemainingQty(cl)) {
+        return toast(`${label}: no quantity left for “${productNameOf(cl, i)}”.`, 'error')
+      }
       if (!(toNum(l.quantity) > 0)) return toast(`${label}: enter a quantity greater than 0.`, 'error')
       if (l.sellingPrice === '' || toNum(l.sellingPrice) < 0) {
         return toast(`${label}: enter a selling price.`, 'error')
@@ -892,17 +953,33 @@ export default function IndentsPage() {
           <div className={`ind-product-lines${selectedContract ? ' visible' : ''}`} id="indProductLinesBox">
             <strong>Contract product lines (remaining qty)</strong>
             <ul id="indProductLinesList">
-              {selectedContractLines.map((cl, i) => (
-                <li key={lineKeyOf(cl) + i}>
-                  {productNameOf(cl, i)} — {fmtQty(availableFor(cl))} {cl.quantityUnit || 'MT'} remaining
-                  {usage[lineKeyOf(cl)] ? ` (this indent: ${fmtQty(usage[lineKeyOf(cl)])})` : ''}
-                </li>
-              ))}
+              {selectedContractLines.map((cl, i) => {
+                const avail = availableFor(cl)
+                const depleted = avail <= 0.0001
+                return (
+                  <li key={lineKeyOf(cl) + i} className={depleted ? 'is-depleted' : undefined}>
+                    {productNameOf(cl, i)} —{' '}
+                    {depleted ? (
+                      <strong>No quantity left</strong>
+                    ) : (
+                      <>
+                        {fmtQty(avail)} {cl.quantityUnit || 'MT'} remaining
+                      </>
+                    )}
+                    {usage[lineKeyOf(cl)] ? ` (this indent: ${fmtQty(usage[lineKeyOf(cl)])})` : ''}
+                  </li>
+                )
+              })}
             </ul>
+            {noQtyLeftOnContract ? (
+              <p className="form-hint" style={{ color: 'var(--danger, #b91c1c)', marginBottom: 0 }}>
+                No quantity left on this sales contract. You cannot add product lines until quantity is available.
+              </p>
+            ) : null}
           </div>
           <p className="form-hint">
-            Choose products from the selected contract. Each product&apos;s quantity cannot exceed its remaining
-            quantity on the contract.
+            Choose products from the selected contract. Products with no remaining quantity cannot be selected. Each
+            product&apos;s quantity cannot exceed what is left on the contract.
           </p>
 
           <div className="ind-lines-wrap">
@@ -924,69 +1001,88 @@ export default function IndentsPage() {
                     </td>
                   </tr>
                 ) : (
-                  lines.map((l) => (
-                    <tr key={l.key}>
-                      <td>
-                        <SearchableSelect
-                          required
-                          disabled={!selectedContract}
-                          placeholder="Select product…"
-                          searchPlaceholder="Search product lines…"
-                          value={l.lineKey}
-                          onChange={(lineKey) => onLineProductChange(l.key, lineKey)}
-                          options={selectedContractLines.map((cl, i) => ({
-                            value: lineKeyOf(cl),
-                            label: productLineOptionLabel(cl, i),
-                          }))}
-                        />
-                      </td>
-                      <td>
-                        <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
+                  lines.map((l) => {
+                    const selectedCl = selectedContractLines.find((cl) => lineKeyOf(cl) === l.lineKey)
+                    const lineDepleted = !!selectedCl && !hasRemainingQty(selectedCl)
+                    const rowDisabled = !selectedContract || noQtyLeftOnContract || lineDepleted
+                    return (
+                      <tr key={l.key} className={lineDepleted ? 'is-depleted-row' : undefined}>
+                        <td>
+                          <SearchableSelect
+                            required
+                            disabled={!selectedContract || noQtyLeftOnContract}
+                            placeholder={
+                              noQtyLeftOnContract ? 'No quantity left…' : 'Select product…'
+                            }
+                            searchPlaceholder="Search product lines…"
+                            value={l.lineKey}
+                            onChange={(lineKey) => onLineProductChange(l.key, lineKey)}
+                            options={selectedContractLines.map((cl, i) => ({
+                              value: lineKeyOf(cl),
+                              label: productLineOptionLabel(cl, i),
+                              disabled: !hasRemainingQty(cl),
+                            }))}
+                          />
+                          {lineDepleted ? (
+                            <p className="form-hint" style={{ color: 'var(--danger, #b91c1c)', margin: '4px 0 0' }}>
+                              No quantity left for this product.
+                            </p>
+                          ) : null}
+                        </td>
+                        <td>
+                          <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
+                            <input
+                              type="number"
+                              min="0.001"
+                              step="any"
+                              required
+                              disabled={rowDisabled}
+                              value={l.quantity}
+                              onChange={(e) => updateLine(l.key, { quantity: e.target.value })}
+                            />
+                            <span className="form-hint" style={{ margin: 0 }}>
+                              {l.quantityUnit}
+                            </span>
+                          </div>
+                        </td>
+                        <td>
                           <input
                             type="number"
-                            min="0.001"
+                            min="0"
                             step="any"
                             required
-                            value={l.quantity}
-                            onChange={(e) => updateLine(l.key, { quantity: e.target.value })}
+                            disabled={rowDisabled}
+                            placeholder={`per ${l.quantityUnit}`}
+                            value={l.sellingPrice}
+                            onChange={(e) => updateLine(l.key, { sellingPrice: e.target.value })}
                           />
-                          <span className="form-hint" style={{ margin: 0 }}>
-                            {l.quantityUnit}
-                          </span>
-                        </div>
-                      </td>
-                      <td>
-                        <input
-                          type="number"
-                          min="0"
-                          step="any"
-                          required
-                          placeholder={`per ${l.quantityUnit}`}
-                          value={l.sellingPrice}
-                          onChange={(e) => updateLine(l.key, { sellingPrice: e.target.value })}
-                        />
-                      </td>
-                      <td>
-                        <select value={l.currency} onChange={(e) => updateLine(l.key, { currency: e.target.value })}>
-                          {currencyCodes.map((code) => (
-                            <option key={code} value={code}>
-                              {code}
-                            </option>
-                          ))}
-                        </select>
-                      </td>
-                      <td>
-                        <button
-                          type="button"
-                          className="action-btn"
-                          disabled={lines.length <= 1}
-                          onClick={() => setLines((p) => p.filter((x) => x.key !== l.key))}
-                        >
-                          Remove
-                        </button>
-                      </td>
-                    </tr>
-                  ))
+                        </td>
+                        <td>
+                          <select
+                            disabled={rowDisabled}
+                            value={l.currency}
+                            onChange={(e) => updateLine(l.key, { currency: e.target.value })}
+                          >
+                            {currencyCodes.map((code) => (
+                              <option key={code} value={code}>
+                                {code}
+                              </option>
+                            ))}
+                          </select>
+                        </td>
+                        <td>
+                          <button
+                            type="button"
+                            className="action-btn"
+                            disabled={lines.length <= 1}
+                            onClick={() => setLines((p) => p.filter((x) => x.key !== l.key))}
+                          >
+                            Remove
+                          </button>
+                        </td>
+                      </tr>
+                    )
+                  })
                 )}
               </tbody>
             </table>
@@ -995,16 +1091,23 @@ export default function IndentsPage() {
             type="button"
             className="action-btn"
             id="indAddLineBtn"
-            disabled={!selectedContract}
-            onClick={() =>
-              setLines((p) => [
-                ...p,
-                blankLine(selectedContractLines, p[p.length - 1]?.currency || selectedContract?.priceCurrency || 'USD'),
-              ])
+            disabled={!selectedContract || noQtyLeftOnContract}
+            title={
+              noQtyLeftOnContract
+                ? 'No quantity left on this sales contract'
+                : !selectedContract
+                  ? 'Select a sales contract first'
+                  : undefined
             }
+            onClick={addProductLine}
           >
             + Add product
           </button>
+          {noQtyLeftOnContract ? (
+            <p className="form-hint" style={{ color: 'var(--danger, #b91c1c)' }}>
+              Cannot add products — no remaining quantity on the selected sales contract.
+            </p>
+          ) : null}
           <p className={qtySummaryClass} id="indQtySummary">
             This indent: {fmtQty(indentQtyMt)} MT — Remaining after save:{' '}
             {remainingAfterSave != null ? fmtQty(remainingAfterSave) : '—'}

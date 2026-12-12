@@ -29,7 +29,7 @@ const CONTRACT_TERMS = ['CNF', 'FOB', 'Custom'] as const
 const PAYMENT_TERMS = ['LC at sight', 'DP', 'CAD', 'DP at sight', 'TT', 'Custom'] as const
 
 type SupplierOption = { _id: string; companyName?: string; country?: string }
-type ProductOption = { _id: string; name?: string; hsCode?: string }
+type ProductOption = { _id: string; name?: string; hsCode?: string; packing?: string }
 type BankAccount = {
   _id?: string
   bankName?: string
@@ -374,6 +374,15 @@ export default function SalesContractsPage() {
 
   const updateLine = (key: string, patch: Partial<LineForm>) =>
     setLines((prev) => prev.map((l) => (l.key === key ? { ...l, ...patch } : l)))
+
+  /** Selecting a product fills packing from the product catalog; the field stays editable. */
+  const onLineProductChange = (key: string, productId: string) => {
+    const product = products.find((p) => p._id === productId)
+    updateLine(key, {
+      productId,
+      packing: productId ? (product?.packing || '').trim() : '',
+    })
+  }
 
   const removeLine = (key: string) =>
     setLines((prev) => (prev.length <= 1 ? prev : prev.filter((l) => l.key !== key)))
@@ -808,7 +817,8 @@ export default function SalesContractsPage() {
 
           <h3 className="product-form-section-title">Products</h3>
           <p className="form-hint">
-            Add one or more product lines. Search and select existing products. Quantity unit is KGS or MT.
+            Add one or more product lines. Packing fills from the product catalog when you select a product — edit it
+            if this contract needs different packing. Quantity unit is KGS or MT.
           </p>
 
           <div className="sc-lines-wrap">
@@ -834,7 +844,7 @@ export default function SalesContractsPage() {
                         placeholder="Select product…"
                         searchPlaceholder="Search products…"
                         value={l.productId}
-                        onChange={(productId) => updateLine(l.key, { productId })}
+                        onChange={(productId) => onLineProductChange(l.key, productId)}
                         options={products.map((p) => ({
                           value: p._id,
                           label: `${p.name || p._id}${p.hsCode ? ` (${p.hsCode})` : ''}`,
@@ -891,7 +901,8 @@ export default function SalesContractsPage() {
                         type="text"
                         value={l.packing}
                         onChange={(e) => updateLine(l.key, { packing: e.target.value })}
-                        placeholder="Packing"
+                        placeholder="From product — or type your own"
+                        title="Filled from the product; you can change it for this contract"
                       />
                     </td>
                     <td>

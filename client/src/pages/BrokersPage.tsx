@@ -24,7 +24,6 @@ type FormState = {
   phone: string
   email: string
   address: string
-  ntnNumber: string
   notes: string
   showAsNew: boolean
 }
@@ -36,12 +35,11 @@ const EMPTY_FORM: FormState = {
   phone: '',
   email: '',
   address: '',
-  ntnNumber: '',
   notes: '',
   showAsNew: false,
 }
 
-const TEXT_KEYS = ['companyName', 'contactPerson', 'phone', 'email', 'address', 'ntnNumber', 'notes'] as const
+const TEXT_KEYS = ['companyName', 'contactPerson', 'phone', 'email', 'address', 'notes'] as const
 
 function formFromBroker(b: Broker): FormState {
   return {
@@ -51,7 +49,6 @@ function formFromBroker(b: Broker): FormState {
     phone: b.phone || '',
     email: b.email || '',
     address: b.address || '',
-    ntnNumber: b.ntnNumber || '',
     notes: b.notes || '',
     showAsNew: !!b.showAsNew,
   }
@@ -137,7 +134,7 @@ export default function BrokersPage() {
       if (docsFilter === 'with' && docCount === 0) return false
       if (docsFilter === 'without' && docCount > 0) return false
       return includesText(
-        [b.name, b.companyName, b.contactPerson, b.phone, b.email, b.address, b.ntnNumber, b.notes],
+        [b.name, b.companyName, b.contactPerson, b.phone, b.email, b.address, b.notes],
         search,
       )
     })
@@ -347,7 +344,7 @@ export default function BrokersPage() {
         <div>
           <p className="page-eyebrow">Data</p>
           <h1>Brokers</h1>
-          <p className="page-lede">Intermediaries on your deals — contacts, NTN, documents, and linked indents.</p>
+          <p className="page-lede">Intermediaries on your deals — contacts, documents, and linked indents.</p>
         </div>
       </header>
 
@@ -358,7 +355,7 @@ export default function BrokersPage() {
             <input
               type="search"
               id="brokerSearchInput"
-              placeholder="Name, company, phone, email, NTN…"
+              placeholder="Name, company, phone, email…"
               value={search}
               onChange={(e) => setSearch(e.target.value)}
             />
@@ -505,18 +502,6 @@ export default function BrokersPage() {
               <label htmlFor="brokerEmail">Email</label>
               <input type="email" id="brokerEmail" name="email" value={form.email} onChange={set('email')} />
             </div>
-            <div className="field">
-              <label htmlFor="brokerNtn">NTN #</label>
-              <input
-                type="text"
-                id="brokerNtn"
-                name="ntnNumber"
-                placeholder="National Tax Number"
-                autoComplete="off"
-                value={form.ntnNumber}
-                onChange={set('ntnNumber')}
-              />
-            </div>
             <div className="field span-2">
               <label htmlFor="brokerAddress">Address</label>
               <textarea id="brokerAddress" name="address" rows={2} value={form.address} onChange={set('address')} />
@@ -616,7 +601,6 @@ export default function BrokersPage() {
                 <th>Contact</th>
                 <th>Phone</th>
                 <th>Email</th>
-                <th>NTN #</th>
                 <th>Docs</th>
                 <th>Actions</th>
               </tr>
@@ -624,7 +608,7 @@ export default function BrokersPage() {
             <tbody>
               {filtered.length === 0 ? (
                 <tr className="mobile-empty-row">
-                  <td colSpan={9}>
+                  <td colSpan={8}>
                     {brokers.length === 0 ? 'No brokers yet.' : 'No brokers match your filters.'}
                   </td>
                 </tr>
@@ -688,7 +672,6 @@ export default function BrokersPage() {
                     <td data-label="Contact">{b.contactPerson || '—'}</td>
                     <td data-label="Phone">{b.phone || '—'}</td>
                     <td data-label="Email">{b.email || '—'}</td>
-                    <td data-label="NTN">{b.ntnNumber || '—'}</td>
                     <td data-label="Docs">{(b.documents || []).length || '—'}</td>
                     <td className="table-actions-cell client-actions-cell" data-label="Actions">
                       <RowActionsMenu
@@ -817,7 +800,6 @@ function BrokerDetail({
         <Info label="Contact person">{broker.contactPerson || '—'}</Info>
         <Info label="Phone">{broker.phone || '—'}</Info>
         <Info label="Email">{broker.email || '—'}</Info>
-        <Info label="NTN number">{broker.ntnNumber || '—'}</Info>
         <Info label="Added">{formatDate(broker.createdAt)}</Info>
         <div className="span-2">
           <Info label="Address">{broker.address || '—'}</Info>
