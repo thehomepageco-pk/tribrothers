@@ -227,6 +227,8 @@ export default function IndentsPage() {
   const [form, setForm] = useState<FormState>(blankForm)
   const [lines, setLines] = useState<LineForm[]>([])
   const [saving, setSaving] = useState(false)
+  /** UI hint only — actual lots are created on the Shipments page. */
+  const [plannedLots, setPlannedLots] = useState('1')
   const [quickCreate, setQuickCreate] = useState<QuickCreateType | null>(null)
   const paramsHandled = useRef(false)
 
@@ -416,6 +418,7 @@ export default function IndentsPage() {
   const openNew = useCallback(
     (contractId?: string) => {
       setEditing(null)
+      setPlannedLots('1')
       if (contractId && contractById.has(contractId)) {
         const next = applyContract(contractId, blankForm())
         setForm(next.form)
@@ -464,6 +467,7 @@ export default function IndentsPage() {
       }
     })
     setLines(mapped.length ? mapped : [blankLine(cls, ind.sellingPriceCurrency || 'USD')])
+    setPlannedLots('1')
     setModalOpen(true)
   }
 
@@ -645,17 +649,21 @@ export default function IndentsPage() {
       setEditing(null)
       await Promise.all([loadIndents(), loadContracts(), loadShipmentLinks()])
       if (!editing && savedId && !shipmentCountByIndent[savedId]) {
+        const multi = Number(plannedLots) > 1
         if (
           await confirm({
-            title: 'Create a shipment?',
-            message: 'Create a shipment for this indent?',
-            confirmLabel: 'Yes, Continue',
+            title: multi ? 'Create first shipment lot?' : 'Create a shipment?',
+            message: multi
+              ? `You planned ${plannedLots === '5' ? '5+' : plannedLots} shipment lots. Open Shipments to enter lot 1 now? You can add lots 2, 3, 4… later for the same indent.`
+              : 'Create a shipment for this indent now? You can still add more lots later from Shipments if needed.',
+            confirmLabel: multi ? 'Yes, open Shipments' : 'Yes, Continue',
             tone: 'primary',
           })
         ) {
           navigate(`/shipments?indent=${encodeURIComponent(savedId)}&new=1`)
         }
       }
+      setPlannedLots('1')
     } catch (err) {
       toast(errMsg(err, 'Save failed'), 'error')
     } finally {
@@ -1127,12 +1135,34 @@ export default function IndentsPage() {
             {remainingAfterSave != null ? fmtQty(remainingAfterSave) : '—'}
           </p>
           <p className="ind-qty-summary" id="indCommissionSummary">
-            Estimated margin from client:{' '}
+            Estimated margin:{' '}
             {estimatedMargin != null ? formatMoney(estimatedMargin, marginCurrency) : '—'}
           </p>
           <p className="form-hint" id="indSupplierCommissionHint" style={{ marginTop: 4 }}>
-            {supplierCommissionHint}
+            {supplierCommissionHint || 'Commission from supplier: —'}
           </p>
+          {indentQtyMt > 0 ? (
+            <div className="ind-multi-ship-note" style={{ marginTop: 10 }}>
+              <p className="form-hint" style={{ marginBottom: 6 }}>
+                {remainingAfterSave != null && remainingAfterSave > 0
+                  ? 'Quantity left on the sales contract can stay for later indents. You can also split this indent into multiple shipment lots (1, 2, 3, 4…) on the Shipments page — pick this indent and enter each lot separately.'
+                  : 'You can split this indent into multiple shipment lots (1, 2, 3, 4…). On the Shipments page, select this indent and add details for each lot.'}
+              </p>
+              <label htmlFor="indPlannedLots">Planned shipment lots (optional)</label>
+              <select
+                id="indPlannedLots"
+                value={plannedLots}
+                onChange={(e) => setPlannedLots(e.target.value)}
+                style={{ maxWidth: 220, marginTop: 4 }}
+              >
+                <option value="1">1 shipment (full indent)</option>
+                <option value="2">2 shipments</option>
+                <option value="3">3 shipments</option>
+                <option value="4">4 shipments</option>
+                <option value="5">5+ shipments</option>
+              </select>
+            </div>
+          ) : null}
 
           {/* 4) Broker */}
           <h3 className="product-form-section-title">Broker</h3>

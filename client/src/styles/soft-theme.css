@@ -578,19 +578,44 @@ a.btn {
   cursor: not-allowed;
 }
 
+/* Higher specificity than `button.btn { color:#fff }` so secondary text stays dark */
 .btn-secondary,
+button.btn.btn-secondary,
+button.btn-secondary,
+a.btn.btn-secondary,
+a.btn-secondary,
 .action-btn.secondary,
-a.btn-secondary {
-  background: #f3f4f6 !important;
+.action-btn.btn-secondary {
+  background: #ffffff !important;
   color: #111827 !important;
-  border: 1px solid rgba(17, 24, 39, 0.28) !important;
+  border: 1.5px solid #111827 !important;
   opacity: 1 !important;
   visibility: visible !important;
 }
 
 .btn-secondary:hover,
-a.btn-secondary:hover {
-  background: #e5e7eb !important;
+button.btn.btn-secondary:hover,
+button.btn-secondary:hover,
+a.btn.btn-secondary:hover,
+a.btn-secondary:hover,
+.action-btn.secondary:hover,
+.action-btn.btn-secondary:hover {
+  background: #111827 !important;
+  color: #ffffff !important;
+  border-color: #111827 !important;
+}
+
+.btn-secondary:disabled,
+button.btn.btn-secondary:disabled,
+button.btn-secondary:disabled,
+.btn.btn-secondary:disabled,
+.action-btn.secondary:disabled {
+  background: #f3f4f6 !important;
+  color: #4b5563 !important;
+  border: 1.5px solid #9ca3af !important;
+  opacity: 1 !important;
+  visibility: visible !important;
+  cursor: not-allowed;
 }
 
 .btn-sm.btn-secondary,
@@ -628,16 +653,25 @@ a.btn.is-disabled {
   pointer-events: none;
 }
 
-.btn-ghost {
-  background: transparent !important;
-  color: var(--text-secondary) !important;
+.btn-ghost,
+button.btn.btn-ghost,
+button.btn-ghost,
+a.btn.btn-ghost,
+a.btn-ghost {
+  background: #ffffff !important;
+  color: #111827 !important;
+  border: 1.5px solid #111827 !important;
   box-shadow: none;
-  border-color: transparent;
+  opacity: 1 !important;
+  visibility: visible !important;
 }
 
-.btn-ghost:hover {
-  background: rgba(17, 24, 39, 0.05) !important;
-  color: var(--text) !important;
+.btn-ghost:hover,
+button.btn.btn-ghost:hover,
+button.btn-ghost:hover,
+a.btn.btn-ghost:hover {
+  background: #111827 !important;
+  color: #ffffff !important;
 }
 
 .btn-danger,
@@ -4901,4 +4935,99 @@ button.is-busy {
   position: sticky;
   bottom: 0;
   z-index: 2;
+}
+
+/* —— Toast notifications (must load even if style.css order shifts) —— */
+#triToastContainer {
+  position: fixed !important;
+  top: 72px !important;
+  right: 16px !important;
+  z-index: 12000 !important;
+  display: flex !important;
+  flex-direction: column;
+  gap: 10px;
+  max-width: min(380px, calc(100vw - 24px));
+  pointer-events: none;
+}
+#triToastContainer .tri-toast {
+  pointer-events: auto;
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 12px 14px;
+  border-radius: 12px;
+  background: #ffffff !important;
+  border: 1px solid rgba(17, 24, 39, 0.12);
+  box-shadow: 0 12px 32px rgba(11, 31, 51, 0.18);
+  opacity: 0;
+  transform: translateY(-8px);
+  transition: opacity 0.25s ease, transform 0.25s ease;
+  font-size: 0.875rem;
+  line-height: 1.4;
+  color: #111827 !important;
+}
+#triToastContainer .tri-toast-show {
+  opacity: 1 !important;
+  transform: translateY(0) !important;
+}
+#triToastContainer .tri-toast-success {
+  border-left: 4px solid #159a4a;
+  color: #0f6a36 !important;
+}
+#triToastContainer .tri-toast-error {
+  border-left: 4px solid #d92d20;
+  color: #8f1c14 !important;
+}
+#triToastContainer .tri-toast-info {
+  border-left: 4px solid #0c5a7a;
+  color: #0b1f33 !important;
+}
+#triToastContainer .tri-toast-title {
+  font-weight: 700;
+  font-size: 0.8125rem;
+  margin-bottom: 2px;
+}
+#triToastContainer .tri-toast-dismiss {
+  flex-shrink: 0;
+  width: 28px;
+  height: 28px;
+  border: none;
+  background: transparent;
+  color: inherit;
+  opacity: 0.55;
+  border-radius: 8px;
+  cursor: pointer;
+  font-size: 1.1rem;
+  line-height: 1;
+}
+
+/* Final button contrast lock — beats `button.btn { color:#fff }` */
+button.btn.btn-secondary,
+button.btn.btn-ghost,
+.contacts-editor .btn.btn-secondary,
+.entity-link-drafts .btn.btn-secondary,
+.sc-lines-table .btn.btn-secondary,
+.modal-footer .btn.btn-secondary,
+.form-actions .btn.btn-secondary {
+  background: #ffffff !important;
+  color: #111827 !important;
+  border: 1.5px solid #111827 !important;
+  opacity: 1 !important;
+  visibility: visible !important;
+}
+button.btn.btn-secondary:hover,
+button.btn.btn-ghost:hover,
+.contacts-editor .btn.btn-secondary:hover,
+.entity-link-drafts .btn.btn-secondary:hover,
+.sc-lines-table .btn.btn-secondary:hover,
+.modal-footer .btn.btn-secondary:hover {
+  background: #111827 !important;
+  color: #ffffff !important;
+}
+button.btn.btn-secondary:disabled,
+.entity-link-drafts .btn.btn-secondary:disabled {
+  background: #f3f4f6 !important;
+  color: #374151 !important;
+  border: 1.5px solid #6b7280 !important;
+  opacity: 1 !important;
 }

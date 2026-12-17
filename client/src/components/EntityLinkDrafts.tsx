@@ -54,7 +54,7 @@ function useWithCreated(list: Named[]) {
 
 function QuickNewButton({ label, disabled, onClick }: { label: string; disabled?: boolean; onClick: () => void }) {
   return (
-    <button type="button" className="btn btn-ghost btn-sm" disabled={disabled} onClick={onClick}>
+    <button type="button" className="btn btn-secondary btn-sm" disabled={disabled} onClick={onClick}>
       + New {label}
     </button>
   )

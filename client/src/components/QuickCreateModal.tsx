@@ -423,7 +423,7 @@ export function QuickCreateModal({
       onClose={() => !saving && onClose()}
       footer={
         <>
-          <button type="button" className="action-btn" disabled={saving} onClick={onClose}>
+          <button type="button" className="btn btn-secondary" disabled={saving} onClick={onClose}>
             Cancel
           </button>
           <button type="submit" form={formId} className="btn" disabled={saving}>

@@ -65,7 +65,7 @@ export function ContactsEditor({
             {!disabled && rows.length > 1 ? (
               <button
                 type="button"
-                className="btn btn-ghost btn-sm"
+                className="btn btn-secondary btn-sm"
                 onClick={() => remove(idx)}
                 aria-label={`Remove contact ${idx + 1}`}
               >
