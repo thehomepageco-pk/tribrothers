@@ -4446,6 +4446,8 @@ function shipmentPopulate() {
     { path: 'letterOfCredit', select: 'lcNumber status indent' },
     { path: 'lines.client', select: 'companyName' },
     { path: 'lines.product', select: 'name hsCode' },
+    { path: 'lots.lines.client', select: 'companyName' },
+    { path: 'lots.lines.product', select: 'name hsCode' },
   ];
 }
 
@@ -4478,6 +4480,109 @@ function parseShipmentLines(raw) {
     quantity: l.quantity != null ? Number(l.quantity) : undefined,
     quantityUnit: l.quantityUnit === 'KGS' ? 'KGS' : 'MT',
   })).filter((l) => l.product || l.client || l.quantity);
+}
+
+function parseOptionalDate(value) {
+  if (value == null || value === '') return undefined;
+  const d = new Date(value);
+  return Number.isNaN(d.getTime()) ? undefined : d;
+}
+
+function parseLots(raw) {
+  let lots = raw;
+  if (typeof lots === 'string') {
+    try { lots = JSON.parse(lots || '[]'); } catch { lots = []; }
+  }
+  if (!Array.isArray(lots)) return [];
+  return lots.map((lot) => {
+    const row = lot && typeof lot === 'object' ? lot : {};
+    const unit = row.shippedQuantityUnit === 'KGS' ? 'KGS' : 'MT';
+    let shippedQuantity;
+    if (row.shippedQuantity !== undefined && row.shippedQuantity !== null && String(row.shippedQuantity).trim() !== '') {
+      const n = Number(row.shippedQuantity);
+      if (!Number.isNaN(n)) shippedQuantity = n;
+    }
+    const parsed = {
+      vesselName: String(row.vesselName || '').trim(),
+      blNumber: String(row.blNumber || '').trim(),
+      containerNumbers: String(row.containerNumbers || '').trim(),
+      shipmentDate: parseOptionalDate(row.shipmentDate),
+      eta: parseOptionalDate(row.eta),
+      notes: String(row.notes || '').trim(),
+      shippedQuantity,
+      shippedQuantityUnit: unit,
+      lines: parseShipmentLines(row.lines || []),
+    };
+    if (isHexObjectId(row._id)) parsed._id = row._id;
+    return parsed;
+  });
+}
+
+function fillLotQuantity(lot) {
+  const lines = (lot.lines || []).filter((l) => Number(l.quantity) > 0);
+  if (!lines.length) {
+    if (lot.shippedQuantity == null || Number.isNaN(Number(lot.shippedQuantity))) lot.shippedQuantity = undefined;
+    else lot.shippedQuantity = Number(lot.shippedQuantity);
+    if (lot.shippedQuantityUnit !== 'KGS') lot.shippedQuantityUnit = 'MT';
+    return;
+  }
+  const units = new Set(lines.map((l) => (l.quantityUnit === 'KGS' ? 'KGS' : 'MT')));
+  if (units.size === 1) {
+    lot.shippedQuantity = lines.reduce((sum, l) => sum + (Number(l.quantity) || 0), 0);
+    lot.shippedQuantityUnit = lines[0].quantityUnit === 'KGS' ? 'KGS' : 'MT';
+  } else {
+    lot.shippedQuantity = lines.reduce((sum, l) => sum + shipQtyToMt(l.quantity, l.quantityUnit), 0);
+    lot.shippedQuantityUnit = 'MT';
+  }
+}
+
+function lotQuantityMt(lot) {
+  const lines = (lot.lines || []).filter((l) => Number(l.quantity) > 0);
+  if (lines.length) return lines.reduce((sum, l) => sum + shipQtyToMt(l.quantity, l.quantityUnit), 0);
+  return shipQtyToMt(lot.shippedQuantity, lot.shippedQuantityUnit || 'MT');
+}
+
+/** One row per indent line (or product) so legacy screens and invoices see the combined quantity. */
+function aggregateLotLines(lots) {
+  const merged = new Map();
+  for (const lot of lots) {
+    for (const line of lot.lines || []) {
+      const qty = Number(line.quantity) || 0;
+      if (!(qty > 0)) continue;
+      const unit = line.quantityUnit === 'KGS' ? 'KGS' : 'MT';
+      const key = line.indentLineId
+        ? `il:${line.indentLineId}:${unit}`
+        : (line.product ? `p:${line.product}:${line.client || ''}:${unit}` : '');
+      if (!key) continue;
+      const prev = merged.get(key);
+      if (!prev) {
+        merged.set(key, {
+          indent: line.indent || undefined,
+          indentLineId: line.indentLineId || undefined,
+          client: line.client || undefined,
+          product: line.product || undefined,
+          quantity: qty,
+          quantityUnit: unit,
+        });
+      } else {
+        prev.quantity += qty;
+      }
+    }
+  }
+  return [...merged.values()];
+}
+
+function syncLegacyFieldsFromLots(target, lots) {
+  const primary = lots.find((lot) => lot.vesselName || lot.blNumber || lot.containerNumbers || lot.shipmentDate || lot.eta) || null;
+  target.vesselName = primary ? (primary.vesselName || '') : '';
+  target.blNumber = primary ? (primary.blNumber || '') : '';
+  target.containerNumbers = primary ? (primary.containerNumbers || '') : '';
+  target.shipmentDate = primary && primary.shipmentDate ? primary.shipmentDate : null;
+  target.etd = target.shipmentDate;
+  target.eta = primary && primary.eta ? primary.eta : null;
+  target.lines = aggregateLotLines(lots);
+  target.shippedQuantity = lots.reduce((sum, lot) => sum + lotQuantityMt(lot), 0);
+  target.shippedQuantityUnit = 'MT';
 }
 
 function resolveShipmentFile(files, field) {
@@ -4537,6 +4642,13 @@ function applyShipmentFields(target, body, contract, files, existing = null) {
     target.letterOfCredit = undefined;
   }
   if (body.lines !== undefined) target.lines = parseShipmentLines(body.lines);
+  if (body.lots !== undefined) {
+    const lots = parseLots(body.lots);
+    lots.forEach(fillLotQuantity);
+    target.lots = lots;
+    // Lots are the source of truth. Header vessel / B/L / dates / lines stay in sync for older screens.
+    syncLegacyFieldsFromLots(target, lots);
+  }
 
   const bl = resolveShipmentFile(files, 'blFile');
   const shippingDocs = resolveShipmentFile(files, 'shippingDocsFile') || resolveShipmentFile(files, 'packingListFile');
@@ -4558,28 +4670,52 @@ function convertShipQty(qty, fromUnit, toUnit) {
   return toUnit === 'KGS' ? mt * 1000 : mt;
 }
 
+/** Add one shipment's quantity into line totals. Lots win over the legacy header copy so we don't double-count. */
+function accumulateShipmentQty(shipment, lineShippedMt) {
+  let untrackedMt = 0;
+  if (Array.isArray(shipment.lots) && shipment.lots.length) {
+    for (const lot of shipment.lots) {
+      const lines = Array.isArray(lot.lines) ? lot.lines : [];
+      const tracked = lines.filter((l) => l.indentLineId && Number(l.quantity) > 0);
+      if (tracked.length) {
+        for (const l of tracked) {
+          const key = String(l.indentLineId);
+          lineShippedMt[key] = (lineShippedMt[key] || 0) + shipQtyToMt(l.quantity, l.quantityUnit);
+        }
+      } else {
+        const lineMt = lines.reduce((sum, l) => sum + (Number(l.quantity) > 0 ? shipQtyToMt(l.quantity, l.quantityUnit) : 0), 0);
+        untrackedMt += lineMt > 0 ? lineMt : shipQtyToMt(lot.shippedQuantity, lot.shippedQuantityUnit || 'MT');
+      }
+    }
+    return untrackedMt;
+  }
+  const tracked = (shipment.lines || []).filter((l) => l.indentLineId && Number(l.quantity) > 0);
+  if (tracked.length) {
+    for (const l of tracked) {
+      const key = String(l.indentLineId);
+      lineShippedMt[key] = (lineShippedMt[key] || 0) + shipQtyToMt(l.quantity, l.quantityUnit);
+    }
+  } else {
+    untrackedMt += shipQtyToMt(shipment.shippedQuantity, shipment.shippedQuantityUnit || 'MT');
+  }
+  return untrackedMt;
+}
+
 /**
- * Shipped vs remaining per indent line across all shipments (lots) of an indent.
+ * Shipped vs remaining per indent line across other shipment records for an indent.
+ * A shipment with lots contributes each lot's lines (or the lot quantity when it has no lines).
  * Shipments without per-line quantities only count toward the indent total.
  */
 async function computeIndentShipmentBalance(indentDoc, excludeShipmentId = null) {
   const filter = { indent: indentDoc._id };
   if (excludeShipmentId) filter._id = { $ne: excludeShipmentId };
   const others = await Shipment.find(filter)
-    .select('shipmentNumber lines shippedQuantity shippedQuantityUnit')
+    .select('shipmentNumber lines shippedQuantity shippedQuantityUnit lots')
     .lean();
   const lineShippedMt = {};
   let untrackedMt = 0;
   for (const s of others) {
-    const tracked = (s.lines || []).filter((l) => l.indentLineId && Number(l.quantity) > 0);
-    if (tracked.length) {
-      for (const l of tracked) {
-        const key = String(l.indentLineId);
-        lineShippedMt[key] = (lineShippedMt[key] || 0) + shipQtyToMt(l.quantity, l.quantityUnit);
-      }
-    } else {
-      untrackedMt += shipQtyToMt(s.shippedQuantity, s.shippedQuantityUnit || 'MT');
-    }
+    untrackedMt += accumulateShipmentQty(s, lineShippedMt);
   }
   const lines = (indentDoc.lines || []).map((l) => {
     const unit = l.quantityUnit || 'MT';
@@ -4668,6 +4804,16 @@ function shipmentQuantityErrors(target, body = {}) {
       errors.push(`Product is required on shipment line ${lineNo}`);
     }
   });
+  (target.lots || []).forEach((lot, lotIndex) => {
+    const label = `shipment lot ${lotIndex + 1}`;
+    if (lot.shippedQuantity != null && lot.shippedQuantity !== '' && Number(lot.shippedQuantity) < 0) {
+      errors.push(`Quantity cannot be negative on ${label}`);
+    }
+    (lot.lines || []).forEach((l) => {
+      const q = Number(l.quantity);
+      if (!Number.isNaN(q) && q < 0) errors.push(`Quantity cannot be negative on ${label}`);
+    });
+  });
   return errors;
 }
 
@@ -4726,6 +4872,15 @@ app.post('/api/shipments', requirePermission('quotes'), canEdit, salesContractUp
         .populate('lines.product', 'name');
       if (!indentDoc) return res.status(404).json({ error: 'Indent not found' });
       salesContract = indentDoc.salesContract?._id || indentDoc.salesContract;
+      const already = await Shipment.findOne({ indent: indentId }).select('_id shipmentNumber').lean();
+      if (already) {
+        return res.status(409).json({
+          error: already.shipmentNumber
+            ? `This indent already has shipment ${already.shipmentNumber}. Add another lot on that shipment instead of creating a new one.`
+            : 'This indent already has a shipment. Add another lot on that shipment instead of creating a new one.',
+          existingId: already._id,
+        });
+      }
     }
     if (!salesContract) {
       return res.status(400).json({ error: 'This indent has no sales contract. Link the indent to a contract first.' });
@@ -4755,7 +4910,7 @@ app.post('/api/shipments', requirePermission('quotes'), canEdit, salesContractUp
     const qtyInputErrors = shipmentQuantityErrors(payload, body);
     if (qtyInputErrors.length) return res.status(400).json({ error: qtyInputErrors.join('. ') });
 
-    // Multiple shipments (lots) per indent are allowed; the total is capped at the indent quantity.
+    // One shipment document per indent. Extra lots are stored on that record, and the total is capped at the indent quantity.
     if (indentDoc) {
       if (body.shippedQuantity === undefined || body.shippedQuantity === '') {
         const tracked = (payload.lines || []).filter((l) => l.indentLineId && Number(l.quantity) > 0);
@@ -4834,7 +4989,7 @@ app.put('/api/shipments/:id', requirePermission('quotes'), canEdit, salesContrac
     const qtyInputErrors = shipmentQuantityErrors(existing, body);
     if (qtyInputErrors.length) return res.status(400).json({ error: qtyInputErrors.join('. ') });
 
-    if (existing.indent && (indentId || body.lines !== undefined || body.shippedQuantity !== undefined)) {
+    if (existing.indent && (indentId || body.lines !== undefined || body.shippedQuantity !== undefined || body.lots !== undefined)) {
       const indentDoc = await Indent.findById(existing.indent).populate('lines.product', 'name');
       if (indentDoc) {
         const qtyCheck = await validateShipmentAgainstIndent(indentDoc, existing, existing._id);

@@ -14,11 +14,23 @@ const shipmentLineSchema = new mongoose.Schema(
   { _id: true }
 );
 
+const shipmentLotSchema = new mongoose.Schema({
+  vesselName: { type: String, default: '', trim: true },
+  blNumber: { type: String, default: '', trim: true },
+  containerNumbers: { type: String, default: '', trim: true },
+  shipmentDate: { type: Date },
+  eta: { type: Date },
+  notes: { type: String, default: '', trim: true },
+  shippedQuantity: { type: Number, min: 0 },
+  shippedQuantityUnit: { type: String, enum: ['KGS', 'MT', ''], default: 'MT' },
+  lines: { type: [shipmentLineSchema.clone()], default: [] },
+}, { _id: true });
+
 const shipmentSchema = new mongoose.Schema(
   {
     salesContract: { type: mongoose.Schema.Types.ObjectId, ref: 'SalesContract', required: true },
     indent: { type: mongoose.Schema.Types.ObjectId, ref: 'Indent' },
-    /** Optional — several shipments (lots) of the same indent may share one LC. */
+    /** Optional LC for this shipment. Lots on the same record share it. */
     letterOfCredit: { type: mongoose.Schema.Types.ObjectId, ref: 'LetterOfCredit' },
     shipmentNumber: { type: String, required: true, trim: true },
     status: { type: String, enum: SHIPMENT_STATUSES, default: 'Draft' },
@@ -37,6 +49,8 @@ const shipmentSchema = new mongoose.Schema(
     freeDays: { type: Number, min: 0 },
     notes: { type: String, default: '', trim: true },
     lines: { type: [shipmentLineSchema], default: [] },
+    /** Several lots of the same indent live on one shipment. Top-level vessel/B/L/dates/lines stay in sync for older screens. */
+    lots: { type: [shipmentLotSchema], default: [] },
     blFile: { type: String, default: null },
     shippingDocsFile: { type: String, default: null },
     /** Legacy aliases */

@@ -113,9 +113,6 @@ type FormState = {
   brokerId: string
   brokerCommission: string
   brokerCommissionCurrency: string
-  lastDateOfShipment: string
-  portOfShipment: string
-  portOfDischarge: string
   remarks: string
   notes: string
 }
@@ -170,9 +167,6 @@ function blankForm(): FormState {
     brokerId: '',
     brokerCommission: '',
     brokerCommissionCurrency: 'USD',
-    lastDateOfShipment: '',
-    portOfShipment: '',
-    portOfDischarge: '',
     remarks: '',
     notes: '',
   }
@@ -214,7 +208,7 @@ export default function IndentsPage() {
   const [clients, setClients] = useState<ClientOption[]>([])
   const [brokers, setBrokers] = useState<BrokerOption[]>([])
   const [currencies, setCurrencies] = useState<CurrencyOption[]>([{ code: 'USD' }])
-  /** indentId → number of shipments (lots) already created */
+  /** indentId → number of shipment records already saved */
   const [shipmentCountByIndent, setShipmentCountByIndent] = useState<Record<string, number>>({})
   const [loading, setLoading] = useState(true)
   const { search, setSearch, highlightId } = useUrlSearch()
@@ -227,8 +221,6 @@ export default function IndentsPage() {
   const [form, setForm] = useState<FormState>(blankForm)
   const [lines, setLines] = useState<LineForm[]>([])
   const [saving, setSaving] = useState(false)
-  /** UI hint only — actual lots are created on the Shipments page. */
-  const [plannedLots, setPlannedLots] = useState('1')
   const [quickCreate, setQuickCreate] = useState<QuickCreateType | null>(null)
   const paramsHandled = useRef(false)
 
@@ -390,8 +382,6 @@ export default function IndentsPage() {
         form: {
           ...base,
           salesContractId: contractId,
-          portOfShipment: base.portOfShipment || c?.portOfShipment || '',
-          portOfDischarge: base.portOfDischarge || c?.portOfDischarge || '',
         },
         lines: [
           blankLine(cls, c?.priceCurrency || 'USD', (cl) => {
@@ -418,7 +408,6 @@ export default function IndentsPage() {
   const openNew = useCallback(
     (contractId?: string) => {
       setEditing(null)
-      setPlannedLots('1')
       if (contractId && contractById.has(contractId)) {
         const next = applyContract(contractId, blankForm())
         setForm(next.form)
@@ -448,9 +437,6 @@ export default function IndentsPage() {
       brokerId: idOf(ind.broker),
       brokerCommission: ind.brokerCommission ? String(ind.brokerCommission) : '',
       brokerCommissionCurrency: ind.brokerCommissionCurrency || 'USD',
-      lastDateOfShipment: toDateInput(ind.lastDateOfShipment),
-      portOfShipment: ind.portOfShipment || '',
-      portOfDischarge: ind.portOfDischarge || '',
       remarks: ind.remarks || '',
       notes: ind.notes || '',
     })
@@ -467,7 +453,6 @@ export default function IndentsPage() {
       }
     })
     setLines(mapped.length ? mapped : [blankLine(cls, ind.sellingPriceCurrency || 'USD')])
-    setPlannedLots('1')
     setModalOpen(true)
   }
 
@@ -631,9 +616,6 @@ export default function IndentsPage() {
       brokerCommissionCurrency: form.brokerCommissionCurrency.trim().toUpperCase() || 'USD',
       notes: form.notes.trim(),
       remarks: form.remarks.trim(),
-      lastDateOfShipment: form.lastDateOfShipment,
-      portOfShipment: form.portOfShipment.trim(),
-      portOfDischarge: form.portOfDischarge.trim(),
       lines: mappedLines,
     }
 
@@ -649,21 +631,17 @@ export default function IndentsPage() {
       setEditing(null)
       await Promise.all([loadIndents(), loadContracts(), loadShipmentLinks()])
       if (!editing && savedId && !shipmentCountByIndent[savedId]) {
-        const multi = Number(plannedLots) > 1
         if (
           await confirm({
-            title: multi ? 'Create first shipment lot?' : 'Create a shipment?',
-            message: multi
-              ? `You planned ${plannedLots === '5' ? '5+' : plannedLots} shipment lots. Open Shipments to enter lot 1 now? You can add lots 2, 3, 4… later for the same indent.`
-              : 'Create a shipment for this indent now? You can still add more lots later from Shipments if needed.',
-            confirmLabel: multi ? 'Yes, open Shipments' : 'Yes, Continue',
+            title: 'Create a shipment for this indent?',
+            message: 'Open the shipment form for this indent now?',
+            confirmLabel: 'Yes, Continue',
             tone: 'primary',
           })
         ) {
           navigate(`/shipments?indent=${encodeURIComponent(savedId)}&new=1`)
         }
       }
-      setPlannedLots('1')
     } catch (err) {
       toast(errMsg(err, 'Save failed'), 'error')
     } finally {
@@ -1141,29 +1119,6 @@ export default function IndentsPage() {
           <p className="form-hint" id="indSupplierCommissionHint" style={{ marginTop: 4 }}>
             {supplierCommissionHint || 'Commission from supplier: —'}
           </p>
-          {indentQtyMt > 0 ? (
-            <div className="ind-multi-ship-note" style={{ marginTop: 10 }}>
-              <p className="form-hint" style={{ marginBottom: 6 }}>
-                {remainingAfterSave != null && remainingAfterSave > 0
-                  ? 'Quantity left on the sales contract can stay for later indents. You can also split this indent into multiple shipment lots (1, 2, 3, 4…) on the Shipments page — pick this indent and enter each lot separately.'
-                  : 'You can split this indent into multiple shipment lots (1, 2, 3, 4…). On the Shipments page, select this indent and add details for each lot.'}
-              </p>
-              <label htmlFor="indPlannedLots">Planned shipment lots (optional)</label>
-              <select
-                id="indPlannedLots"
-                value={plannedLots}
-                onChange={(e) => setPlannedLots(e.target.value)}
-                style={{ maxWidth: 220, marginTop: 4 }}
-              >
-                <option value="1">1 shipment (full indent)</option>
-                <option value="2">2 shipments</option>
-                <option value="3">3 shipments</option>
-                <option value="4">4 shipments</option>
-                <option value="5">5+ shipments</option>
-              </select>
-            </div>
-          ) : null}
-
           {/* 4) Broker */}
           <h3 className="product-form-section-title">Broker</h3>
           <div className="ind-form-row">
@@ -1215,39 +1170,6 @@ export default function IndentsPage() {
                   </option>
                 ))}
               </select>
-            </div>
-          </div>
-
-          <h3 className="product-form-section-title">Shipment details</h3>
-          <div className="ind-form-row">
-            <div>
-              <label htmlFor="indLastDateOfShipment">Last date of shipment</label>
-              <input
-                type="date"
-                id="indLastDateOfShipment"
-                value={form.lastDateOfShipment}
-                onChange={(e) => setField('lastDateOfShipment', e.target.value)}
-              />
-            </div>
-            <div>
-              <label htmlFor="indPortOfShipment">Port of shipment</label>
-              <input
-                type="text"
-                id="indPortOfShipment"
-                placeholder="From contract"
-                value={form.portOfShipment}
-                onChange={(e) => setField('portOfShipment', e.target.value)}
-              />
-            </div>
-            <div>
-              <label htmlFor="indPortOfDischarge">Port of discharge</label>
-              <input
-                type="text"
-                id="indPortOfDischarge"
-                placeholder="From contract"
-                value={form.portOfDischarge}
-                onChange={(e) => setField('portOfDischarge', e.target.value)}
-              />
             </div>
           </div>
 
@@ -1360,7 +1282,7 @@ export default function IndentsPage() {
                         items={[
                           { label: 'Print', onClick: () => printIndent(ind._id) },
                           {
-                            label: shipCount ? 'Create next shipment lot' : 'Create shipment',
+                            label: shipCount ? 'Open shipment' : 'Create shipment',
                             href: `/shipments?indent=${encodeURIComponent(ind._id)}&new=1`,
                             hidden: !canEdit,
                           },
