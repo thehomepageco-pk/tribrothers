@@ -24,11 +24,15 @@ export function RowActionsMenu({ items, label = 'Actions' }: { items: RowAction[
     if (!trigger) return
     const rect = trigger.getBoundingClientRect()
     const menuH = menuRef.current?.offsetHeight || 120
-    const spaceBelow = window.innerHeight - rect.bottom
+    const tabReserve = window.matchMedia('(max-width: 960px)').matches ? 80 : 8
+    const view = window.visualViewport
+    const viewHeight = view?.height ?? window.innerHeight
+    const viewWidth = view?.width ?? window.innerWidth
+    const spaceBelow = viewHeight - rect.bottom - tabReserve
     const openUp = spaceBelow < menuH + 12 && rect.top > menuH + 12
-    const width = Math.max(menuRef.current?.offsetWidth || 150, 150)
+    const width = Math.min(Math.max(menuRef.current?.offsetWidth || 180, 180), viewWidth - 16)
     let left = rect.right - width
-    left = Math.max(8, Math.min(left, window.innerWidth - width - 8))
+    left = Math.max(8, Math.min(left, viewWidth - width - 8))
     setCoords({
       top: openUp ? rect.top - 4 : rect.bottom + 4,
       left,
@@ -85,6 +89,8 @@ export function RowActionsMenu({ items, label = 'Actions' }: { items: RowAction[
               bottom: coords.openUp ? window.innerHeight - coords.top : undefined,
               left: coords.left,
               zIndex: 4000,
+              maxHeight: 'min(52vh, 320px)',
+              overflowY: 'auto',
             }}
           >
             {visible.map((item) => {

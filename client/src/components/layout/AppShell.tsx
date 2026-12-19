@@ -44,6 +44,7 @@ import { formatDate } from '@/lib/utils'
 import { AccessUnlockPanel } from '@/components/AccessUnlockPanel'
 import { TimedAccessBanner } from '@/components/TimedAccessBanner'
 import { Modal } from '@/components/ui/Modal'
+import { labelMobileTables } from '@/lib/mobileTables'
 
 type TopItem = {
   to: string
@@ -210,6 +211,26 @@ export function AppShell() {
   }, [])
 
   useEffect(() => {
+    const root = document.querySelector('.soft-main') || document.body
+    let frame = 0
+    const run = () => {
+      cancelAnimationFrame(frame)
+      frame = requestAnimationFrame(() => labelMobileTables(root))
+    }
+    run()
+    const observer = new MutationObserver(run)
+    observer.observe(root, { childList: true, subtree: true, attributes: true, attributeFilter: ['class'] })
+    root.addEventListener('change', run)
+    window.addEventListener('resize', run)
+    return () => {
+      cancelAnimationFrame(frame)
+      observer.disconnect()
+      root.removeEventListener('change', run)
+      window.removeEventListener('resize', run)
+    }
+  }, [location.pathname])
+
+  useEffect(() => {
     try {
       localStorage.setItem('tri.railExpanded', railExpanded ? '1' : '0')
     } catch {
@@ -293,6 +314,19 @@ export function AppShell() {
         return can(item.perm as 'dashboard')
       }),
     [can, canEmail, isAdmin],
+  )
+
+  const tabItems = useMemo(
+    () =>
+      (
+        [
+          { to: '/', label: 'Home', icon: LayoutDashboard, perm: 'dashboard' as const, end: true },
+          { to: '/clients', label: 'Clients', icon: Users, perm: 'clients' as const },
+          { to: '/products', label: 'Products', icon: Package, perm: 'products' as const },
+          { to: '/indents', label: 'Indents', icon: Boxes, perm: 'quotes' as const },
+        ] as const
+      ).filter((item) => can(item.perm)),
+    [can],
   )
 
   useEffect(() => {
@@ -822,6 +856,36 @@ export function AppShell() {
         ) : null}
         <Outlet />
       </main>
+
+      {!isDesktop ? (
+        <nav className="soft-tabbar" aria-label="Primary">
+          {tabItems.map((item) => {
+            const Icon = item.icon
+            return (
+              <NavLink
+                key={item.to}
+                to={item.to}
+                end={'end' in item ? item.end : false}
+                className={({ isActive }) => `soft-tab${isActive ? ' active' : ''}`}
+                onClick={() => setRailOpen(false)}
+              >
+                <Icon size={18} />
+                <span>{item.label}</span>
+              </NavLink>
+            )
+          })}
+          <button
+            type="button"
+            className={`soft-tab${railOpen ? ' active' : ''}`}
+            aria-label={railOpen ? 'Close menu' : 'Open menu'}
+            aria-expanded={railOpen}
+            onClick={() => setRailOpen((v) => !v)}
+          >
+            {railOpen ? <X size={18} /> : <Menu size={18} />}
+            <span>More</span>
+          </button>
+        </nav>
+      ) : null}
 
       {profileModal === 'edit' ? (
         <div className="modal-backdrop" onClick={() => setProfileModal(null)}>

@@ -570,7 +570,7 @@ export default function DashboardPage() {
       <section className="dash-ops" aria-label="Operations">
         <div className="dash-ops-head">
           <h2>Operations</h2>
-          <p>Live mix of shipments, indents, contracts, and commissions — hover or click a slice</p>
+          <p>Live mix of shipments, indents, contracts, and commissions. Tap a slice for details.</p>
         </div>
 
         <div className="dash-ops-charts">

@@ -134,7 +134,7 @@ function ColumnChart({
   const max = Math.max(...rows.map((r) => r.value), 0)
   if (rows.length === 0 || max <= 0) return <p className="empty-state">No data for this period.</p>
   return (
-    <div style={{ display: 'flex', alignItems: 'flex-end', gap: 6, height: 200, overflowX: 'auto', paddingTop: 8 }}>
+    <div className="report-columns" style={{ display: 'flex', alignItems: 'flex-end', gap: 6, height: 200, overflowX: 'auto', paddingTop: 8 }}>
       {rows.map((r, i) => (
         <div
           key={`${r.label}-${i}`}

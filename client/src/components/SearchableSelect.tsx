@@ -56,15 +56,31 @@ export function SearchableSelect({
     const el = triggerRef.current
     if (!el) return
     const rect = el.getBoundingClientRect()
-    const width = Math.max(rect.width, 220)
-    const spaceBelow = window.innerHeight - rect.bottom - 8
-    const openUp = spaceBelow < 220 && rect.top > spaceBelow
+    const view = window.visualViewport
+    const viewWidth = view?.width ?? window.innerWidth
+    const viewHeight = view?.height ?? window.innerHeight
+    const viewLeft = view?.offsetLeft ?? 0
+    const viewTop = view?.offsetTop ?? 0
+    const gutter = 12
+    const width = Math.min(Math.max(rect.width, Math.min(220, viewWidth - gutter * 2)), viewWidth - gutter * 2)
+    const tabReserve = window.matchMedia('(max-width: 960px)').matches ? 76 : 8
+    const spaceBelow = viewTop + viewHeight - rect.bottom - 8 - tabReserve
+    const spaceAbove = rect.top - viewTop - gutter
+    const openUp = spaceBelow < 220 && spaceAbove > spaceBelow
+    const available = Math.max(140, openUp ? spaceAbove : spaceBelow)
+    const maxHeight = Math.min(320, available)
+    const left = Math.max(viewLeft + gutter, Math.min(rect.left, viewLeft + viewWidth - width - gutter))
+    const top = openUp
+      ? Math.max(viewTop + gutter, rect.top - 4 - maxHeight)
+      : Math.min(rect.bottom + 4, viewTop + viewHeight - tabReserve - maxHeight)
     setMenuStyle({
       position: 'fixed',
-      left: Math.max(8, Math.min(rect.left, window.innerWidth - width - 8)),
+      left,
       width,
-      top: openUp ? undefined : rect.bottom + 4,
-      bottom: openUp ? window.innerHeight - rect.top + 4 : undefined,
+      maxWidth: viewWidth - gutter * 2,
+      maxHeight,
+      top,
+      bottom: 'auto',
       // Above .modal-backdrop (10000) / .modal (10001)
       zIndex: 20050,
     })
@@ -129,6 +145,7 @@ export function SearchableSelect({
           if (disabled) return
           if (open) close()
           else {
+            positionMenu()
             setOpen(true)
             setHighlight(-1)
           }

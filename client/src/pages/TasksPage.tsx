@@ -277,12 +277,13 @@ export default function TasksPage() {
         ) : null}
       </div>
 
-      <div className="products-toolbar">
+      <div className="products-toolbar list-toolbar">
         <div className="toolbar-row">
-          <div className="toolbar-group">
+          <div className="toolbar-group toolbar-search">
             <label htmlFor="taskSearch">Search</label>
             <input
               id="taskSearch"
+              type="search"
               value={search}
               onChange={(e) => setSearch(e.target.value)}
               placeholder="Title, assignee…"
