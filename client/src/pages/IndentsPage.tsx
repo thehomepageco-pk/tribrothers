@@ -86,6 +86,7 @@ type Indent = {
   notes?: string
   remarks?: string
   lastDateOfShipment?: string
+  lastDateOfNegotiation?: string
   portOfShipment?: string
   portOfDischarge?: string
   sellingPricePerMt?: number
@@ -115,6 +116,10 @@ type FormState = {
   brokerCommissionCurrency: string
   remarks: string
   notes: string
+  lastDateOfShipment: string
+  lastDateOfNegotiation: string
+  portOfShipment: string
+  portOfDischarge: string
 }
 
 function contractLinesOf(c?: ContractOption | null): ContractLine[] {
@@ -169,6 +174,10 @@ function blankForm(): FormState {
     brokerCommissionCurrency: 'USD',
     remarks: '',
     notes: '',
+    lastDateOfShipment: '',
+    lastDateOfNegotiation: '',
+    portOfShipment: '',
+    portOfDischarge: '',
   }
 }
 
@@ -382,6 +391,8 @@ export default function IndentsPage() {
         form: {
           ...base,
           salesContractId: contractId,
+          portOfShipment: c?.portOfShipment || '',
+          portOfDischarge: c?.portOfDischarge || '',
         },
         lines: [
           blankLine(cls, c?.priceCurrency || 'USD', (cl) => {
@@ -439,6 +450,10 @@ export default function IndentsPage() {
       brokerCommissionCurrency: ind.brokerCommissionCurrency || 'USD',
       remarks: ind.remarks || '',
       notes: ind.notes || '',
+      lastDateOfShipment: toDateInput(ind.lastDateOfShipment),
+      lastDateOfNegotiation: toDateInput(ind.lastDateOfNegotiation),
+      portOfShipment: ind.portOfShipment || '',
+      portOfDischarge: ind.portOfDischarge || '',
     })
     const headerPrice = toNum(ind.sellingPricePerMt)
     const mapped = (ind.lines || []).map((l) => {
@@ -616,6 +631,10 @@ export default function IndentsPage() {
       brokerCommissionCurrency: form.brokerCommissionCurrency.trim().toUpperCase() || 'USD',
       notes: form.notes.trim(),
       remarks: form.remarks.trim(),
+      lastDateOfShipment: form.lastDateOfShipment || null,
+      lastDateOfNegotiation: form.lastDateOfNegotiation || null,
+      portOfShipment: form.portOfShipment.trim(),
+      portOfDischarge: form.portOfDischarge.trim(),
       lines: mappedLines,
     }
 
@@ -1173,11 +1192,53 @@ export default function IndentsPage() {
             </div>
           </div>
 
+          <h3 className="product-form-section-title">Indent document</h3>
+          <div className="ind-form-row">
+            <div>
+              <label htmlFor="indLastShip">Last date of shipment</label>
+              <input
+                type="date"
+                id="indLastShip"
+                value={form.lastDateOfShipment}
+                onChange={(e) => setField('lastDateOfShipment', e.target.value)}
+              />
+            </div>
+            <div>
+              <label htmlFor="indLastNego">Last date of negotiation</label>
+              <input
+                type="date"
+                id="indLastNego"
+                value={form.lastDateOfNegotiation}
+                onChange={(e) => setField('lastDateOfNegotiation', e.target.value)}
+              />
+            </div>
+          </div>
+          <div className="ind-form-row">
+            <div>
+              <label htmlFor="indPortShip">Port of shipment</label>
+              <input
+                type="text"
+                id="indPortShip"
+                value={form.portOfShipment}
+                onChange={(e) => setField('portOfShipment', e.target.value)}
+              />
+            </div>
+            <div>
+              <label htmlFor="indPortDischarge">Port of discharge</label>
+              <input
+                type="text"
+                id="indPortDischarge"
+                value={form.portOfDischarge}
+                onChange={(e) => setField('portOfDischarge', e.target.value)}
+              />
+            </div>
+          </div>
+
           <label htmlFor="indRemarks">Remarks</label>
           <textarea
             id="indRemarks"
             rows={2}
-            placeholder="Remarks for this indent"
+            placeholder="Leave blank to print the standard indent remarks"
             value={form.remarks}
             onChange={(e) => setField('remarks', e.target.value)}
           />

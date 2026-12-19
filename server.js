@@ -66,6 +66,7 @@ const {
   deriveIndentCommissionFields,
 } = require('./lib/commission-sync');
 const { computeIndentCommissionDetails } = require('./lib/commission-calc');
+const { buildIndentPrintHtml } = require('./lib/indent-print');
 const CURRENCIES = require('./lib/currencies');
 const { requireAuth, requireAdmin, requirePermission, getAdminOverrideStatus, DEFAULT_OVERRIDE_MS } = require('./middleware/auth');
 const tasksNotificationsRouter = require('./routes/tasks-notifications');
@@ -4055,111 +4056,6 @@ async function validateIndentAllocation(contractId, lines, excludeIndentId = nul
   return { ok: true, contract, normalized, contractLines };
 }
 
-async function buildIndentPrintHtml(indent, options = {}) {
-  const settings = await Settings.getGlobal();
-  const contract = indent.salesContract;
-  const supplierName = contract?.supplier?.companyName || '—';
-  const contractLines = getContractLinesFromDoc(contract);
-  const productLabel = contractLines.length > 1
-    ? contractLines.map((l) => {
-      const name = l.productPopulated?.name || 'Product';
-      return `${name} (${l.quantity} ${l.quantityUnit || 'MT'})`;
-    }).join('; ')
-    : (contractLines[0]?.productPopulated?.name || contract?.product?.name || '—');
-
-  const lineRows = (indent.lines || []).map((line) => {
-    const clientName = line.client?.companyName || '—';
-    const ntn = line.ntnNumber || line.client?.ntnNumber || '—';
-    const prodDoc = line.product?.name
-      ? line.product
-      : contractLines.find((cl) => String(cl.product) === String(line.product))?.productPopulated;
-    const prod = prodDoc?.name || '—';
-    const hs = prodDoc?.hsCode || '—';
-    const unit = line.quantityUnit || 'MT';
-    return `<tr>
-      <td>${clientName}</td>
-      <td>${prod}</td>
-      <td>${hs}</td>
-      <td>${ntn}</td>
-      <td>${line.quantity} ${unit}</td>
-    </tr>`;
-  }).join('');
-
-  const onlyLineId = options.lineId;
-  let filteredRows = lineRows;
-  let titleClient = '';
-  if (onlyLineId) {
-    const one = (indent.lines || []).find((l) => String(l._id) === String(onlyLineId));
-    if (one) {
-      titleClient = one.client?.companyName || '';
-      const prod = one.product?.name || '—';
-      const hs = one.product?.hsCode || '—';
-      const unit = one.quantityUnit || 'MT';
-      filteredRows = `<tr>
-        <td>${one.client?.companyName || '—'}</td>
-        <td>${prod}</td>
-        <td>${hs}</td>
-        <td>${one.ntnNumber || one.client?.ntnNumber || '—'}</td>
-        <td>${one.quantity} ${unit}</td>
-      </tr>`;
-    }
-  }
-
-  const paymentLabel = formatPaymentTermsLabel(contract || {});
-  const termsLabel = formatContractTermsLabel(contract || {});
-  const bank = contract?.supplierBank || {};
-  const clientCommCalc = computeIndentCommissionDetails(indent, contract);
-  const clientCur = clientCommCalc.currency || 'USD';
-  const sellPrice = Number(indent.sellingPricePerMt) || 0;
-  const sellCur = indent.sellingPriceCurrency || clientCur;
-
-  return `<!DOCTYPE html><html><head><meta charset="utf-8"><title>Indent ${indent.indentNumber}</title>
-    <style>
-      body{font-family:Arial,sans-serif;padding:40px;color:#222;max-width:900px;margin:0 auto}
-      h1{color:#1a56db;font-size:1.5rem;margin-bottom:4px}
-      .meta{margin:16px 0 24px;line-height:1.6}
-      table{width:100%;border-collapse:collapse;margin-top:12px}
-      td,th{border:1px solid #ddd;padding:10px;text-align:left}
-      th{background:#f3f4f6}
-      .footer{margin-top:40px;color:#666;font-size:0.9em;white-space:pre-line}
-      @media print{body{padding:16px}}
-    </style></head><body>
-    <h1>${settings.companyName || 'Tri Brothers'}</h1>
-    <p>${settings.companyAddress || ''}<br>${settings.companyPhone || ''} ${settings.companyEmail || ''}</p>
-    <h2>Indent${titleClient ? ` — ${titleClient}` : ''}</h2>
-    <div class="meta">
-      <strong>Indent #:</strong> ${indent.indentNumber}<br>
-      <strong>Date:</strong> ${new Date(indent.indentDate).toLocaleDateString()}<br>
-      <strong>Sales contract:</strong> ${contract?.contractNumber || '—'}<br>
-      <strong>Supplier:</strong> ${supplierName}<br>
-      <strong>Origin:</strong> ${contract?.originCountry || '—'}<br>
-      ${contract?.brandName ? `<strong>Brand:</strong> ${contract.brandName}<br>` : ''}
-      <strong>Product(s):</strong> ${productLabel}<br>
-      ${termsLabel ? `<strong>Terms:</strong> ${termsLabel}<br>` : ''}
-      ${paymentLabel ? `<strong>Payment:</strong> ${paymentLabel}<br>` : ''}
-      ${contract?.shipmentType ? `<strong>Shipment:</strong> ${contract.shipmentType}<br>` : ''}
-      ${indent.portOfShipment || contract?.portOfShipment ? `<strong>Port of shipment:</strong> ${indent.portOfShipment || contract.portOfShipment}<br>` : ''}
-      ${indent.portOfDischarge || contract?.portOfDischarge ? `<strong>Port of discharge:</strong> ${indent.portOfDischarge || contract.portOfDischarge}<br>` : ''}
-      ${indent.lastDateOfShipment ? `<strong>Last date of shipment:</strong> ${new Date(indent.lastDateOfShipment).toLocaleDateString()}<br>` : ''}
-      ${sellPrice ? `<strong>Selling price:</strong> ${sellCur} ${sellPrice.toFixed(2)} / MT<br>` : ''}
-      ${clientCommCalc.amount > 0 ? `<strong>Estimated margin:</strong> ${clientCur} ${clientCommCalc.amount.toFixed(2)} (${clientCommCalc.quantityMt.toFixed(3)} MT)<br>` : ''}
-      ${contract?.supplierCommissionPerMt ? `<strong>Supplier commission:</strong> ${contract.supplierCommissionCurrency || 'USD'} ${Number(contract.supplierCommissionPerMt).toFixed(2)} / MT<br>` : ''}
-      ${bank.bankName ? `<strong>Supplier bank:</strong> ${bank.bankName}<br>` : ''}
-      ${bank.accountNumber ? `<strong>Account #:</strong> ${bank.accountNumber}<br>` : ''}
-      ${bank.swiftCode ? `<strong>SWIFT:</strong> ${bank.swiftCode}<br>` : ''}
-      ${bank.bankAddress ? `<strong>Bank address:</strong> ${bank.bankAddress}<br>` : ''}
-      ${indent.remarks ? `<strong>Remarks:</strong> ${indent.remarks}<br>` : ''}
-      ${indent.notes ? `<strong>Notes:</strong> ${indent.notes}<br>` : ''}
-    </div>
-    <table>
-      <thead><tr><th>Client</th><th>Product</th><th>HS Code</th><th>NTN #</th><th>Quantity</th></tr></thead>
-      <tbody>${filteredRows}</tbody>
-    </table>
-    <div class="footer">${settings.emailSignature || ''}</div>
-    ${options.autoPrint ? '<script>window.onload=function(){window.print()}</script>' : ''}
-    </body></html>`;
-}
-
 function indentPopulateSpec() {
   return {
     path: 'salesContract',
@@ -4257,6 +4153,7 @@ app.post('/api/indents', requirePermission('quotes'), canEdit, async (req, res) 
       notes: String(body.notes || '').trim(),
       remarks: String(body.remarks || '').trim(),
       lastDateOfShipment: body.lastDateOfShipment ? new Date(body.lastDateOfShipment) : undefined,
+      lastDateOfNegotiation: body.lastDateOfNegotiation ? new Date(body.lastDateOfNegotiation) : undefined,
       portOfShipment: String(body.portOfShipment || check.contract.portOfShipment || '').trim(),
       portOfDischarge: String(body.portOfDischarge || check.contract.portOfDischarge || '').trim(),
       sellingPricePerMt,
@@ -4305,6 +4202,9 @@ app.put('/api/indents/:id', requirePermission('quotes'), canEdit, async (req, re
     if (body.remarks !== undefined) update.remarks = String(body.remarks || '').trim();
     if (body.lastDateOfShipment !== undefined) {
       update.lastDateOfShipment = body.lastDateOfShipment ? new Date(body.lastDateOfShipment) : null;
+    }
+    if (body.lastDateOfNegotiation !== undefined) {
+      update.lastDateOfNegotiation = body.lastDateOfNegotiation ? new Date(body.lastDateOfNegotiation) : null;
     }
     if (body.portOfShipment !== undefined) update.portOfShipment = String(body.portOfShipment || '').trim();
     if (body.portOfDischarge !== undefined) update.portOfDischarge = String(body.portOfDischarge || '').trim();

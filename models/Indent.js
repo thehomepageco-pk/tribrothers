@@ -38,6 +38,7 @@ const indentSchema = new mongoose.Schema(
     notes: { type: String, default: '', trim: true },
     remarks: { type: String, default: '', trim: true },
     lastDateOfShipment: { type: Date },
+    lastDateOfNegotiation: { type: Date },
     portOfShipment: { type: String, default: '', trim: true },
     portOfDischarge: { type: String, default: '', trim: true },
     /** Header-level selling price (legacy / average); prefer per-line sellingPrice. */
