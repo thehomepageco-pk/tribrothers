@@ -49,7 +49,7 @@ const shipmentSchema = new mongoose.Schema(
     freeDays: { type: Number, min: 0 },
     notes: { type: String, default: '', trim: true },
     lines: { type: [shipmentLineSchema], default: [] },
-    /** Several lots of the same indent live on one shipment. Top-level vessel/B/L/dates/lines stay in sync for older screens. */
+    /** Lots on this shipment. An indent may have several shipments while quantity remains. Top-level vessel/B/L/dates/lines stay in sync for older screens. */
     lots: { type: [shipmentLotSchema], default: [] },
     blFile: { type: String, default: null },
     shippingDocsFile: { type: String, default: null },

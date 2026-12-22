@@ -4681,6 +4681,24 @@ async function validateShipmentAgainstIndent(indentDoc, target, excludeShipmentI
   return { ok: true, balance };
 }
 
+/** Multiple lots are allowed only when this shipment is smaller than the indent. */
+function shipmentLotRuleError(indentDoc, target) {
+  const lots = Array.isArray(target.lots) ? target.lots.filter(Boolean) : [];
+  if (lots.length <= 1) return null;
+  const indentMt = indentQtyInMt(indentDoc);
+  const tracked = (target.lines || []).filter((l) => l.indentLineId && Number(l.quantity) > 0);
+  const thisMt = tracked.length
+    ? tracked.reduce((sum, l) => sum + shipQtyToMt(l.quantity, l.quantityUnit), 0)
+    : shipQtyToMt(target.shippedQuantity, target.shippedQuantityUnit || 'MT');
+  if (thisMt > indentMt + 1e-6) {
+    return `Shipment quantity (${+thisMt.toFixed(3)} MT) is more than the indent quantity (${+indentMt.toFixed(3)} MT)`;
+  }
+  if (thisMt + 1e-6 >= indentMt) {
+    return 'Multiple lots are only available when the shipment quantity is less than the indent quantity';
+  }
+  return null;
+}
+
 function shipmentQuantityErrors(target, body = {}) {
   const errors = [];
   const shippedRaw = body.shippedQuantity;
@@ -4772,15 +4790,6 @@ app.post('/api/shipments', requirePermission('quotes'), canEdit, salesContractUp
         .populate('lines.product', 'name');
       if (!indentDoc) return res.status(404).json({ error: 'Indent not found' });
       salesContract = indentDoc.salesContract?._id || indentDoc.salesContract;
-      const already = await Shipment.findOne({ indent: indentId }).select('_id shipmentNumber').lean();
-      if (already) {
-        return res.status(409).json({
-          error: already.shipmentNumber
-            ? `This indent already has shipment ${already.shipmentNumber}. Add another lot on that shipment instead of creating a new one.`
-            : 'This indent already has a shipment. Add another lot on that shipment instead of creating a new one.',
-          existingId: already._id,
-        });
-      }
     }
     if (!salesContract) {
       return res.status(400).json({ error: 'This indent has no sales contract. Link the indent to a contract first.' });
@@ -4810,7 +4819,7 @@ app.post('/api/shipments', requirePermission('quotes'), canEdit, salesContractUp
     const qtyInputErrors = shipmentQuantityErrors(payload, body);
     if (qtyInputErrors.length) return res.status(400).json({ error: qtyInputErrors.join('. ') });
 
-    // One shipment document per indent. Extra lots are stored on that record, and the total is capped at the indent quantity.
+    // An indent can have several shipments while quantity remains. Lots on one shipment are allowed only when that shipment is smaller than the indent.
     if (indentDoc) {
       if (body.shippedQuantity === undefined || body.shippedQuantity === '') {
         const tracked = (payload.lines || []).filter((l) => l.indentLineId && Number(l.quantity) > 0);
@@ -4824,6 +4833,8 @@ app.post('/api/shipments', requirePermission('quotes'), canEdit, salesContractUp
       }
       const qtyCheck = await validateShipmentAgainstIndent(indentDoc, payload);
       if (!qtyCheck.ok) return res.status(400).json({ error: qtyCheck.error });
+      const lotError = shipmentLotRuleError(indentDoc, payload);
+      if (lotError) return res.status(400).json({ error: lotError });
     }
 
     const doc = await Shipment.create(payload);
@@ -4894,6 +4905,8 @@ app.put('/api/shipments/:id', requirePermission('quotes'), canEdit, salesContrac
       if (indentDoc) {
         const qtyCheck = await validateShipmentAgainstIndent(indentDoc, existing, existing._id);
         if (!qtyCheck.ok) return res.status(400).json({ error: qtyCheck.error });
+        const lotError = shipmentLotRuleError(indentDoc, existing);
+        if (lotError) return res.status(400).json({ error: lotError });
       }
     }
     await existing.save();
