@@ -3,6 +3,7 @@ import { useNavigate, useSearchParams } from 'react-router-dom'
 import { useUrlSearch } from '@/hooks/useUrlSearch'
 import { useSort } from '@/hooks/useSort'
 import { api, apiForm } from '@/api/client'
+import { cachedApi, peekListCache } from '@/lib/listCache'
 import { CountryPicker } from '@/components/CountryPicker'
 import { SearchableSelect } from '@/components/SearchableSelect'
 import { RowActionsMenu } from '@/components/RowActionsMenu'
@@ -214,7 +215,9 @@ export default function SalesContractsPage() {
 
   const loadContracts = useCallback(async () => {
     try {
-      const data = await api<unknown>('/api/sales-contracts')
+      const cached = peekListCache<unknown>('/api/sales-contracts')
+      if (cached) setContracts(asList<Contract>(cached))
+      const data = await cachedApi<unknown>('/api/sales-contracts')
       setContracts(asList<Contract>(data))
     } catch (e) {
       toast(errMsg(e, 'Failed to load sales contracts'), 'error')
@@ -224,10 +227,15 @@ export default function SalesContractsPage() {
   useEffect(() => {
     let cancelled = false
     ;(async () => {
+      const cached = peekListCache<unknown>('/api/sales-contracts')
+      if (cached) {
+        setContracts(asList<Contract>(cached))
+        setLoading(false)
+      }
       const [sup, prod, cur] = await Promise.allSettled([
-        api<unknown>('/api/suppliers'),
-        api<unknown>('/api/products'),
-        api<unknown>('/api/currencies'),
+        cachedApi<unknown>('/api/suppliers'),
+        cachedApi<unknown>('/api/products'),
+        cachedApi<unknown>('/api/currencies'),
       ])
       if (cancelled) return
       if (sup.status === 'fulfilled') setSuppliers(asList<SupplierOption>(sup.value))

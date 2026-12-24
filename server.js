@@ -58,6 +58,7 @@ const {
 } = require('./lib/report-metrics');
 const {
   enrichCommission,
+  enrichCommissions,
   syncIndentCommission,
   syncSupplierCommission,
   syncAllCommissions,
@@ -3501,36 +3502,31 @@ async function sumAllocatedQtyForContract(contractId, excludeIndentId = null) {
   return total;
 }
 
-async function enrichSalesContractWithBalance(doc) {
-  // Always re-read lean (unpopulated) so missing Product/Supplier refs do not
-  // wipe ObjectIds the way mongoose populate(null) does.
-  const raw = doc && doc._id
-    ? await SalesContract.findById(doc._id).lean()
-    : (doc && doc.toObject ? doc.toObject() : { ...doc });
-  if (!raw) return doc && doc.toObject ? doc.toObject() : { ...doc };
-  const obj = { ...raw };
-
-  const supplierId = refId(obj.supplier);
-  if (supplierId) {
-    const supplier = await Supplier.findById(supplierId)
-      .select('companyName city country contactPersons')
-      .lean();
-    obj.supplier = supplier || supplierId;
+function allocatedQtyFromIndents(indents, contractLineId, productId) {
+  let total = 0;
+  for (const ind of indents || []) {
+    for (const line of ind.lines || []) {
+      const qty = Number(line.quantity) || 0;
+      if (contractLineId && line.contractLineId && String(line.contractLineId) === String(contractLineId)) {
+        total += qty;
+      } else if (productId && String(line.product) === String(productId)) {
+        total += qty;
+      }
+    }
   }
+  return total;
+}
+
+function applySalesContractBalance(raw, supplierMap, productMap, indents) {
+  const obj = { ...raw };
+  const supplierId = refId(obj.supplier);
+  if (supplierId) obj.supplier = supplierMap.get(String(supplierId)) || supplierId;
 
   const lines = getContractLinesFromDoc(obj);
-  const productIds = [...new Set(lines.map((l) => l.product).filter(Boolean).map(String))];
-  const products = productIds.length
-    ? await Product.find({ _id: { $in: productIds } })
-      .select('name hsCode packing categories category')
-      .lean()
-    : [];
-  const productMap = new Map(products.map((p) => [String(p._id), p]));
-
   let totalQty = 0;
   let totalAllocated = 0;
-  obj.productLinesEnriched = await Promise.all(lines.map(async (line) => {
-    const allocated = await sumAllocatedQtyForContractLine(obj._id, line._id, line.product);
+  obj.productLinesEnriched = lines.map((line) => {
+    const allocated = allocatedQtyFromIndents(indents, line._id, line.product);
     const remaining = Math.max(0, line.quantity - allocated);
     totalQty += line.quantity;
     totalAllocated += allocated;
@@ -3542,7 +3538,7 @@ async function enrichSalesContractWithBalance(doc) {
       allocatedQuantity: allocated,
       remainingQuantity: remaining,
     };
-  }));
+  });
   obj.allocatedQuantity = totalAllocated;
   obj.remainingQuantity = Math.max(0, totalQty - totalAllocated);
   obj.totalQuantity = totalQty;
@@ -3553,6 +3549,48 @@ async function enrichSalesContractWithBalance(doc) {
     obj.quantityUnit = lines[0].quantityUnit;
   }
   return obj;
+}
+
+async function enrichSalesContractsWithBalance(docs) {
+  const source = (docs || []).filter(Boolean);
+  if (!source.length) return [];
+  const ids = source.map((doc) => doc._id).filter(Boolean);
+  // Re-read lean (unpopulated) so missing Product/Supplier refs do not
+  // wipe ObjectIds the way mongoose populate(null) does.
+  const raws = ids.length ? await SalesContract.find({ _id: { $in: ids } }).lean() : [];
+  const rawMap = new Map(raws.map((raw) => [String(raw._id), raw]));
+  const ordered = source.map((doc) => rawMap.get(String(doc._id)) || (doc.toObject ? doc.toObject() : { ...doc }));
+
+  const supplierIds = [...new Set(ordered.map((raw) => refId(raw.supplier)).filter(Boolean).map(String))];
+  const productIds = [...new Set(ordered.flatMap((raw) => getContractLinesFromDoc(raw).map((line) => line.product).filter(Boolean).map(String)))];
+  const [suppliers, products, indents] = await Promise.all([
+    supplierIds.length
+      ? Supplier.find({ _id: { $in: supplierIds } }).select('companyName city country contactPersons').lean()
+      : [],
+    productIds.length
+      ? Product.find({ _id: { $in: productIds } }).select('name hsCode packing categories category').lean()
+      : [],
+    ids.length ? Indent.find({ salesContract: { $in: ids } }).select('salesContract lines').lean() : [],
+  ]);
+  const supplierMap = new Map(suppliers.map((supplier) => [String(supplier._id), supplier]));
+  const productMap = new Map(products.map((product) => [String(product._id), product]));
+  const indentsByContract = new Map();
+  for (const indent of indents) {
+    const key = String(indent.salesContract);
+    if (!indentsByContract.has(key)) indentsByContract.set(key, []);
+    indentsByContract.get(key).push(indent);
+  }
+  return ordered.map((raw) => applySalesContractBalance(
+    raw,
+    supplierMap,
+    productMap,
+    indentsByContract.get(String(raw._id)) || [],
+  ));
+}
+
+async function enrichSalesContractWithBalance(doc) {
+  const [enriched] = await enrichSalesContractsWithBalance([doc]);
+  return enriched || (doc && doc.toObject ? doc.toObject() : { ...doc });
 }
 
 async function buildProductLinesPayload(parsedLines, existingDoc = null) {
@@ -3776,11 +3814,11 @@ app.get('/api/sales-contracts', requirePermission('quotes'), async (req, res) =>
       .sort({ contractDate: -1, createdAt: -1 });
     if (req.query.page || req.query.limit) {
       const [items, total] = await Promise.all([query.skip(skip).limit(limit), SalesContract.countDocuments()]);
-      const enriched = await Promise.all(items.map((i) => enrichSalesContractWithBalance(i)));
+      const enriched = await enrichSalesContractsWithBalance(items);
       return res.json(paginatedResponse(enriched, total, page, limit));
     }
     const items = await query;
-    const enriched = await Promise.all(items.map((i) => enrichSalesContractWithBalance(i)));
+    const enriched = await enrichSalesContractsWithBalance(items);
     res.json(enriched);
   } catch (err) {
     console.error('❌ Error fetching sales contracts:', err);
@@ -3984,27 +4022,32 @@ app.delete('/api/sales-contracts/:id', requirePermission('quotes'), canDelete, a
 
 // --- INDENT ROUTES ---
 
-async function enrichIndentWithBalance(doc) {
+function applyIndentBalance(doc, contract) {
   const obj = doc && doc.toObject ? doc.toObject() : { ...doc };
-  const contractId = obj.salesContract?._id || obj.salesContract;
-  if (contractId) {
-    let contract = obj.salesContract;
-    if (!contract || !contract.contractNumber) {
-      contract = await SalesContract.findById(contractId).populate(salesContractPopulateQuery()).lean();
-    }
-    if (contract) {
-      const enriched = await enrichSalesContractWithBalance(contract);
-      obj.salesContract = enriched;
-      obj.contractRemainingQuantity = enriched.remainingQuantity;
-      obj.contractTotalQuantity = enriched.totalQuantity;
-      obj.contractAllocatedQuantity = enriched.allocatedQuantity;
-      obj.contractProductLines = enriched.productLinesEnriched || [];
-    }
+  if (contract) {
+    obj.salesContract = contract;
+    obj.contractRemainingQuantity = contract.remainingQuantity;
+    obj.contractTotalQuantity = contract.totalQuantity;
+    obj.contractAllocatedQuantity = contract.allocatedQuantity;
+    obj.contractProductLines = contract.productLinesEnriched || [];
   }
   obj.indentTotalQuantity = sumIndentLineQty(obj.lines);
   obj.indentQtyMt = indentQtyInMt(obj);
   obj.commissionTotal = indentCommissionTotal(obj, obj.salesContract);
   return obj;
+}
+
+async function enrichIndentsWithBalance(docs) {
+  const objs = (docs || []).map((doc) => (doc && doc.toObject ? doc.toObject() : { ...doc }));
+  const contractIds = [...new Set(objs.map((obj) => refId(obj.salesContract)).filter(Boolean).map(String))];
+  const contracts = contractIds.length ? await enrichSalesContractsWithBalance(contractIds.map((_id) => ({ _id }))) : [];
+  const contractMap = new Map(contracts.map((contract) => [String(contract._id), contract]));
+  return objs.map((obj) => applyIndentBalance(obj, contractMap.get(String(refId(obj.salesContract))) || null));
+}
+
+async function enrichIndentWithBalance(doc) {
+  const [enriched] = await enrichIndentsWithBalance([doc]);
+  return enriched || (doc && doc.toObject ? doc.toObject() : { ...doc });
 }
 
 function indentLineInputErrors(rawLines) {
@@ -4112,7 +4155,7 @@ app.get('/api/indents', requirePermission('quotes'), async (req, res) => {
       .populate('lines.client', 'companyName ntnNumber email contactPersons')
       .populate('lines.product', 'name hsCode')
       .sort({ indentDate: -1, createdAt: -1 });
-    const enriched = await Promise.all(items.map((i) => enrichIndentWithBalance(i)));
+    const enriched = await enrichIndentsWithBalance(items);
     res.json(enriched);
   } catch (err) {
     console.error('❌ Error fetching indents:', err);
@@ -5013,10 +5056,9 @@ function invoiceLinesSubtotal(lines) {
   return (lines || []).reduce((sum, l) => sum + (Number(l.quantity) || 0) * (Number(l.unitPrice) || 0), 0);
 }
 
-async function enrichInvoice(doc) {
+function applyInvoicePayments(doc, payments) {
   const obj = doc.toObject ? doc.toObject({ virtuals: true }) : { ...doc };
-  const payments = await Payment.find({ invoice: obj._id }).sort({ paymentDate: -1 });
-  const paidAmount = payments.reduce((s, p) => s + (Number(p.amount) || 0), 0);
+  const paidAmount = (payments || []).reduce((s, p) => s + (Number(p.amount) || 0), 0);
   const subtotal = invoiceLinesSubtotal(obj.lines);
   const balance = Math.max(0, subtotal - paidAmount);
   let status = obj.status;
@@ -5025,7 +5067,26 @@ async function enrichInvoice(doc) {
     else if (balance <= 0.0001) status = 'Paid';
     else status = 'Partially paid';
   }
-  return { ...obj, subtotal, paidAmount, balance, payments, status };
+  return { ...obj, subtotal, paidAmount, balance, payments: payments || [], status };
+}
+
+async function enrichInvoices(docs) {
+  const items = docs || [];
+  if (!items.length) return [];
+  const ids = items.map((doc) => doc._id).filter(Boolean);
+  const payments = ids.length ? await Payment.find({ invoice: { $in: ids } }).sort({ paymentDate: -1 }) : [];
+  const byInvoice = new Map();
+  for (const payment of payments) {
+    const key = String(payment.invoice);
+    if (!byInvoice.has(key)) byInvoice.set(key, []);
+    byInvoice.get(key).push(payment);
+  }
+  return items.map((doc) => applyInvoicePayments(doc, byInvoice.get(String(doc._id)) || []));
+}
+
+async function enrichInvoice(doc) {
+  const [enriched] = await enrichInvoices([doc]);
+  return enriched;
 }
 
 async function buildInvoicePrintHtml(invoice, options = {}) {
@@ -5118,7 +5179,7 @@ app.get('/api/invoices', requirePermission('quotes'), async (req, res) => {
       .populate('shipment', 'shipmentNumber blNumber')
       .populate('lines.product', 'name')
       .sort({ invoiceDate: -1, createdAt: -1 });
-    const enriched = await Promise.all(items.map((i) => enrichInvoice(i)));
+    const enriched = await enrichInvoices(items);
     res.json(enriched);
   } catch (err) {
     res.status(500).json({ error: err.message });
@@ -5309,7 +5370,7 @@ app.post('/api/commissions/sync', requirePermission('quotes'), canEdit, async (r
 app.get('/api/commissions/summary', requirePermission('quotes'), async (req, res) => {
   try {
     const items = await Commission.find({ status: { $ne: 'Cancelled' } });
-    const enriched = await Promise.all(items.map((c) => enrichCommission(c)));
+    const enriched = await enrichCommissions(items);
     const byCurrency = {};
     enriched.forEach((c) => {
       const cur = c.currency || 'USD';
@@ -5338,7 +5399,7 @@ app.get('/api/commissions', requirePermission('quotes'), async (req, res) => {
     const items = await Commission.find(filter)
       .populate(commissionPopulate())
       .sort({ earnedDate: -1, createdAt: -1 });
-    const enriched = await Promise.all(items.map((c) => enrichCommission(c)));
+    const enriched = await enrichCommissions(items);
     const q = String(req.query.q || '').trim().toLowerCase();
     const filtered = q
       ? enriched.filter((c) => {
@@ -5608,7 +5669,10 @@ app.delete('/api/offers/:id', canDelete, async (req, res) => {
 // --- DASHBOARD ---
 app.get('/api/dashboard/stats', requirePermission('dashboard'), async (req, res) => {
   try {
-    const sevenDaysAgo = new Date(Date.now() - 7 * 24 * 60 * 60 * 1000);
+    const canProducts = sessionHasPermission(req, 'products');
+    const canClients = sessionHasPermission(req, 'clients');
+    const canSuppliers = sessionHasPermission(req, 'suppliers');
+    const canQuotes = sessionHasPermission(req, 'quotes');
     const [
       productCount,
       clientCount,
@@ -5619,43 +5683,30 @@ app.get('/api/dashboard/stats', requirePermission('dashboard'), async (req, res)
       indentCount,
       shipmentCount,
       invoiceCount,
-      recentQuotations,
-      recentOffers,
-      recentActivity,
-      quotationSum,
-      recentQuotationSum,
       contractsWithRemaining,
       pendingOffers,
       unpaidInvoices,
       shipmentsByStatus,
       recentShipments,
     ] = await Promise.all([
-      Product.countDocuments(),
-      Client.countDocuments(),
-      Supplier.countDocuments(),
-      Quotation.countDocuments(),
-      Offer.countDocuments(),
-      SalesContract.countDocuments(),
-      Indent.countDocuments(),
-      Shipment.countDocuments(),
-      Invoice.countDocuments(),
-      Quotation.find().sort({ createdAt: -1 }).limit(5).populate('product', 'name').populate('client', 'companyName'),
-      Offer.find().sort({ createdAt: -1 }).limit(5).populate('product', 'name').populate('supplier', 'companyName'),
-      SessionLog.find().sort({ createdAt: -1 }).limit(10).populate('userId', 'username'),
-      Quotation.aggregate([{ $group: { _id: null, total: { $sum: '$finalPrice' }, avgMargin: { $avg: '$margin' } } }]),
-      Quotation.aggregate([
-        { $match: { createdAt: { $gte: sevenDaysAgo } } },
-        { $group: { _id: null, total: { $sum: '$finalPrice' }, count: { $sum: 1 } } },
-      ]),
-      SalesContract.find().sort({ contractDate: -1 }).limit(20).populate('supplier', 'companyName').lean(),
-      Offer.find({ $or: [{ receivedPrice: null }, { receivedPrice: { $exists: false } }, { receivedPrice: 0 }] })
-        .sort({ createdAt: -1 }).limit(5).populate('product', 'name').populate('supplier', 'companyName').lean(),
-      Invoice.find({ status: { $in: ['Sent', 'Partially paid', 'Draft'] } })
-        .sort({ dueDate: 1 }).limit(8).populate('client', 'companyName').lean(),
-      Shipment.aggregate([{ $group: { _id: '$status', count: { $sum: 1 } } }]),
-      Shipment.find().sort({ updatedAt: -1 }).limit(8)
+      canProducts ? Product.countDocuments() : 0,
+      canClients ? Client.countDocuments() : 0,
+      canSuppliers ? Supplier.countDocuments() : 0,
+      canQuotes ? Quotation.countDocuments() : 0,
+      canQuotes ? Offer.countDocuments() : 0,
+      canQuotes ? SalesContract.countDocuments() : 0,
+      canQuotes ? Indent.countDocuments() : 0,
+      canQuotes ? Shipment.countDocuments() : 0,
+      canQuotes ? Invoice.countDocuments() : 0,
+      canQuotes ? SalesContract.find().sort({ contractDate: -1 }).limit(20).populate('supplier', 'companyName').lean() : [],
+      canQuotes ? Offer.find({ $or: [{ receivedPrice: null }, { receivedPrice: { $exists: false } }, { receivedPrice: 0 }] })
+        .sort({ createdAt: -1 }).limit(5).populate('product', 'name').populate('supplier', 'companyName').lean() : [],
+      canQuotes ? Invoice.find({ status: { $in: ['Sent', 'Partially paid', 'Draft'] } })
+        .sort({ dueDate: 1 }).limit(8).populate('client', 'companyName').lean() : [],
+      canQuotes ? Shipment.aggregate([{ $group: { _id: '$status', count: { $sum: 1 } } }]) : [],
+      canQuotes ? Shipment.find().sort({ updatedAt: -1 }).limit(8)
         .populate('salesContract', 'contractNumber portOfShipment')
-        .lean(),
+        .lean() : [],
     ]);
 
     const STATUS_ORDER = ['Draft', 'Booked', 'In transit', 'Arrived', 'Delivered'];
@@ -5703,12 +5754,6 @@ app.get('/api/dashboard/stats', requirePermission('dashboard'), async (req, res)
       });
     }
 
-    const totals = quotationSum[0] || { total: 0, avgMargin: 0 };
-    const recent = recentQuotationSum[0] || { total: 0, count: 0 };
-    const canProducts = sessionHasPermission(req, 'products');
-    const canClients = sessionHasPermission(req, 'clients');
-    const canSuppliers = sessionHasPermission(req, 'suppliers');
-    const canQuotes = sessionHasPermission(req, 'quotes');
     const visibleAttention = attention.filter((item) => {
       const href = String(item.href || '');
       if (href.includes('indent') || href.includes('contract') || href.includes('shipment') || href.includes('invoice') || href.includes('quotes')) {
@@ -5728,14 +5773,12 @@ app.get('/api/dashboard/stats', requirePermission('dashboard'), async (req, res)
         shipments: canQuotes ? shipmentCount : 0,
         invoices: canQuotes ? invoiceCount : 0,
       },
-      revenue: canQuotes
-        ? { totalQuoted: totals.total || 0, avgMargin: totals.avgMargin || 0, last7Days: recent.total || 0, last7DaysCount: recent.count || 0 }
-        : { totalQuoted: 0, avgMargin: 0, last7Days: 0, last7DaysCount: 0 },
+      revenue: { totalQuoted: 0, avgMargin: 0, last7Days: 0, last7DaysCount: 0 },
       shipmentPipeline: canQuotes ? shipmentPipeline : [],
       recentShipments: canQuotes ? recentShipmentCards : [],
-      recentQuotations: canQuotes ? recentQuotations : [],
-      recentOffers: canQuotes ? recentOffers : [],
-      recentActivity: sessionHasPermission(req, 'sessions') ? recentActivity : [],
+      recentQuotations: [],
+      recentOffers: [],
+      recentActivity: [],
       attention: visibleAttention.slice(0, 8),
     });
   } catch (err) {

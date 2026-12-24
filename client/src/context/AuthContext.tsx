@@ -10,6 +10,7 @@ import {
 } from 'react'
 import { useLocation } from 'react-router-dom'
 import { api } from '@/api/client'
+import { clearListCache } from '@/lib/listCache'
 import { useSessionTimeout, DEFAULT_SESSION_TIMEOUT_MINUTES } from '@/hooks/useSessionTimeout'
 import { pageKeyFromPath, permissionForPageKey } from '@/lib/accessScope'
 import type { AuthUser, Permissions } from '@/types'
@@ -72,6 +73,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       /* session is gone or unreachable — redirect anyway */
     } finally {
       wasAuthenticated.current = false
+      clearListCache()
       setUser({ authenticated: false })
       window.location.href = '/login'
     }
@@ -205,6 +207,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       await api('/logout', { method: 'POST' })
     } finally {
       wasAuthenticated.current = false
+      clearListCache()
       setUser({ authenticated: false })
     }
   }, [])

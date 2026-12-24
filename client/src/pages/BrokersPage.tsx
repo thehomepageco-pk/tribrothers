@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react'
 import { Link, useSearchParams } from 'react-router-dom'
 import { api, apiForm } from '@/api/client'
+import { cachedApi, peekListCache } from '@/lib/listCache'
 import { DocumentManager } from '@/components/DocumentManager'
 import { RowActionsMenu } from '@/components/RowActionsMenu'
 import { SearchableSelect } from '@/components/SearchableSelect'
@@ -98,9 +99,15 @@ export default function BrokersPage() {
   const [detail, setDetail] = useState<Broker | null>(null)
 
   const load = useCallback(async () => {
-    setLoading(true)
+    const cached = peekListCache<unknown>('/api/brokers')
+    if (cached) {
+      setBrokers(unwrapList<Broker>(cached))
+      setLoading(false)
+    } else {
+      setLoading(true)
+    }
     try {
-      setBrokers(unwrapList<Broker>(await api<unknown>('/api/brokers')))
+      setBrokers(unwrapList<Broker>(await cachedApi<unknown>('/api/brokers')))
     } catch (err) {
       toast(errorMessage(err, 'Failed to load brokers'), 'error')
     } finally {

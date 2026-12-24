@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } fro
 import { useSearchParams } from 'react-router-dom'
 import { useUrlSearch } from '@/hooks/useUrlSearch'
 import { api } from '@/api/client'
+import { cachedApi, peekListCache } from '@/lib/listCache'
 import { useAuth } from '@/context/AuthContext'
 import { useConfirm } from '@/context/ConfirmContext'
 import { useToast } from '@/context/ToastContext'
@@ -161,7 +162,9 @@ export default function InvoicesPage() {
 
   const loadInvoices = useCallback(async () => {
     try {
-      const list = asList<Invoice>(await api<unknown>('/api/invoices'))
+      const cached = peekListCache<unknown>('/api/invoices')
+      if (cached) setInvoices(asList<Invoice>(cached))
+      const list = asList<Invoice>(await cachedApi<unknown>('/api/invoices'))
       setInvoices(list)
       return list
     } catch (e) {
@@ -173,12 +176,17 @@ export default function InvoicesPage() {
   useEffect(() => {
     let cancelled = false
     ;(async () => {
+      const cached = peekListCache<unknown>('/api/invoices')
+      if (cached) {
+        setInvoices(asList<Invoice>(cached))
+        setLoading(false)
+      }
       const [cl, pr, co, sh, cu] = await Promise.allSettled([
-        api<unknown>('/api/clients'),
-        api<unknown>('/api/products'),
-        api<unknown>('/api/sales-contracts'),
-        api<unknown>('/api/shipments'),
-        api<unknown>('/api/currencies'),
+        cachedApi<unknown>('/api/clients'),
+        cachedApi<unknown>('/api/products'),
+        cachedApi<unknown>('/api/sales-contracts'),
+        cachedApi<unknown>('/api/shipments'),
+        cachedApi<unknown>('/api/currencies'),
       ])
       if (cancelled) return
       if (cl.status === 'fulfilled') {

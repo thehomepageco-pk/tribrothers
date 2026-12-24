@@ -219,7 +219,7 @@ export function AppShell() {
     }
     run()
     const observer = new MutationObserver(run)
-    observer.observe(root, { childList: true, subtree: true, attributes: true, attributeFilter: ['class'] })
+    observer.observe(root, { childList: true, subtree: true })
     root.addEventListener('change', run)
     window.addEventListener('resize', run)
     return () => {

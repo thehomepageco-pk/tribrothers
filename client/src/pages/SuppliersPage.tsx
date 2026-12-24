@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react
 import { Link, useSearchParams } from 'react-router-dom'
 import { useUrlSearch } from '@/hooks/useUrlSearch'
 import { api, apiForm, ApiError } from '@/api/client'
+import { cachedApi, peekListCache } from '@/lib/listCache'
 import { ContactsEditor, emptyContact } from '@/components/ContactsEditor'
 import { CountryPicker } from '@/components/CountryPicker'
 import { SearchableSelect } from '@/components/SearchableSelect'
@@ -118,9 +119,15 @@ export default function SuppliersPage() {
   const [detail, setDetail] = useState<Supplier | null>(null)
 
   const load = useCallback(async () => {
-    setLoading(true)
+    const cached = peekListCache<unknown>('/api/suppliers')
+    if (cached) {
+      setSuppliers(unwrapList<Supplier>(cached))
+      setLoading(false)
+    } else {
+      setLoading(true)
+    }
     try {
-      setSuppliers(unwrapList<Supplier>(await api<unknown>('/api/suppliers')))
+      setSuppliers(unwrapList<Supplier>(await cachedApi<unknown>('/api/suppliers')))
     } catch (err) {
       toast(errorMessage(err, 'Failed to load suppliers'), 'error')
     } finally {

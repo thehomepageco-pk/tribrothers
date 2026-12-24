@@ -3,6 +3,7 @@ import { useNavigate, useSearchParams } from 'react-router-dom'
 import { useUrlSearch } from '@/hooks/useUrlSearch'
 import { useSort } from '@/hooks/useSort'
 import { ApiError, api, apiForm } from '@/api/client'
+import { cachedApi, peekListCache } from '@/lib/listCache'
 import { RowActionsMenu } from '@/components/RowActionsMenu'
 import { useAuth } from '@/context/AuthContext'
 import { useConfirm } from '@/context/ConfirmContext'
@@ -365,7 +366,9 @@ export default function ShipmentsPage() {
 
   const loadShipments = useCallback(async () => {
     try {
-      setShipments(asList<Shipment>(await api<unknown>('/api/shipments')))
+      const cached = peekListCache<unknown>('/api/shipments')
+      if (cached) setShipments(asList<Shipment>(cached))
+      setShipments(asList<Shipment>(await cachedApi<unknown>('/api/shipments')))
     } catch (e) {
       toast(errMsg(e, 'Failed to load shipments'), 'error')
     }
@@ -373,7 +376,7 @@ export default function ShipmentsPage() {
 
   const loadIndents = useCallback(async () => {
     try {
-      setIndents(asList<IndentOption>(await api<unknown>('/api/indents')))
+      setIndents(asList<IndentOption>(await cachedApi<unknown>('/api/indents')))
     } catch (e) {
       toast(errMsg(e, 'Failed to load indents'), 'error')
     }
@@ -381,7 +384,7 @@ export default function ShipmentsPage() {
 
   const loadLcs = useCallback(async () => {
     try {
-      setLettersOfCredit(asList<LcOption>(await api<unknown>('/api/letters-of-credit')))
+      setLettersOfCredit(asList<LcOption>(await cachedApi<unknown>('/api/letters-of-credit')))
     } catch {
       setLettersOfCredit([])
     }
@@ -390,6 +393,11 @@ export default function ShipmentsPage() {
   useEffect(() => {
     let cancelled = false
     ;(async () => {
+      const cached = peekListCache<unknown>('/api/shipments')
+      if (cached) {
+        setShipments(asList<Shipment>(cached))
+        setLoading(false)
+      }
       await Promise.all([loadShipments(), loadIndents(), loadLcs()])
       if (!cancelled) setLoading(false)
     })()

@@ -3,6 +3,7 @@ import { useNavigate, useSearchParams } from 'react-router-dom'
 import { useUrlSearch } from '@/hooks/useUrlSearch'
 import { useSort } from '@/hooks/useSort'
 import { api } from '@/api/client'
+import { cachedApi, peekListCache } from '@/lib/listCache'
 import { QuickCreateModal, type QuickCreateType, type QuickCreatedEntity } from '@/components/QuickCreateModal'
 import { RowActionsMenu } from '@/components/RowActionsMenu'
 import { SearchableSelect } from '@/components/SearchableSelect'
@@ -235,7 +236,9 @@ export default function IndentsPage() {
 
   const loadIndents = useCallback(async () => {
     try {
-      setIndents(asList<Indent>(await api<unknown>('/api/indents')))
+      const cached = peekListCache<unknown>('/api/indents')
+      if (cached) setIndents(asList<Indent>(cached))
+      setIndents(asList<Indent>(await cachedApi<unknown>('/api/indents')))
     } catch (e) {
       toast(errMsg(e, 'Failed to load indents'), 'error')
     }
@@ -243,7 +246,7 @@ export default function IndentsPage() {
 
   const loadContracts = useCallback(async () => {
     try {
-      setContracts(asList<ContractOption>(await api<unknown>('/api/sales-contracts')))
+      setContracts(asList<ContractOption>(await cachedApi<unknown>('/api/sales-contracts')))
     } catch (e) {
       toast(errMsg(e, 'Failed to load sales contracts'), 'error')
     }
@@ -251,7 +254,7 @@ export default function IndentsPage() {
 
   const loadShipmentLinks = useCallback(async () => {
     try {
-      const list = asList<{ _id: string; indent?: unknown }>(await api<unknown>('/api/shipments'))
+      const list = asList<{ _id: string; indent?: unknown }>(await cachedApi<unknown>('/api/shipments'))
       const map: Record<string, number> = {}
       for (const s of list) {
         const indentId = idOf(s.indent)
@@ -266,10 +269,15 @@ export default function IndentsPage() {
   useEffect(() => {
     let cancelled = false
     ;(async () => {
+      const cached = peekListCache<unknown>('/api/indents')
+      if (cached) {
+        setIndents(asList<Indent>(cached))
+        setLoading(false)
+      }
       const [cl, cur, br] = await Promise.allSettled([
-        api<unknown>('/api/clients'),
-        api<unknown>('/api/currencies'),
-        api<unknown>('/api/brokers'),
+        cachedApi<unknown>('/api/clients'),
+        cachedApi<unknown>('/api/currencies'),
+        cachedApi<unknown>('/api/brokers'),
       ])
       if (cancelled) return
       if (cl.status === 'fulfilled') {

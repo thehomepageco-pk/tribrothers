@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
 import { Link, useSearchParams } from 'react-router-dom'
 import { api, apiForm } from '@/api/client'
+import { cachedApi, peekListCache } from '@/lib/listCache'
 import { DocumentManager } from '@/components/DocumentManager'
 import { RowActionsMenu } from '@/components/RowActionsMenu'
 import { SearchableSelect } from '@/components/SearchableSelect'
@@ -247,9 +248,15 @@ export default function LetterOfCreditPage() {
   const [detail, setDetail] = useState<LetterOfCredit | null>(null)
 
   const load = useCallback(async () => {
-    setLoading(true)
+    const cached = peekListCache<unknown>('/api/letters-of-credit')
+    if (cached) {
+      setItems(unwrapList<LetterOfCredit>(cached))
+      setLoading(false)
+    } else {
+      setLoading(true)
+    }
     try {
-      setItems(unwrapList<LetterOfCredit>(await api<unknown>('/api/letters-of-credit')))
+      setItems(unwrapList<LetterOfCredit>(await cachedApi<unknown>('/api/letters-of-credit')))
     } catch (err) {
       toast(errorMessage(err, 'Failed to load letters of credit'), 'error')
     } finally {
@@ -259,7 +266,7 @@ export default function LetterOfCreditPage() {
 
   const loadIndents = useCallback(async () => {
     try {
-      setIndents(unwrapList<IndentOption>(await api<unknown>('/api/indents')))
+      setIndents(unwrapList<IndentOption>(await cachedApi<unknown>('/api/indents')))
     } catch (err) {
       toast(errorMessage(err, 'Failed to load indents'), 'error')
     }

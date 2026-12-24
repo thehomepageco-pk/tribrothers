@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react
 import { Link, useSearchParams } from 'react-router-dom'
 import { useUrlSearch } from '@/hooks/useUrlSearch'
 import { api, apiForm, ApiError } from '@/api/client'
+import { cachedApi, peekListCache } from '@/lib/listCache'
 import { ContactsEditor, emptyContact } from '@/components/ContactsEditor'
 import { CountryPicker } from '@/components/CountryPicker'
 import { SearchableSelect } from '@/components/SearchableSelect'
@@ -136,9 +137,15 @@ export default function ClientsPage() {
   const [detail, setDetail] = useState<Client | null>(null)
 
   const load = useCallback(async () => {
-    setLoading(true)
+    const cached = peekListCache<unknown>('/api/clients')
+    if (cached) {
+      setClients(unwrapList<Client>(cached))
+      setLoading(false)
+    } else {
+      setLoading(true)
+    }
     try {
-      setClients(unwrapList<Client>(await api<unknown>('/api/clients')))
+      setClients(unwrapList<Client>(await cachedApi<unknown>('/api/clients')))
     } catch (err) {
       toast(errorMessage(err, 'Failed to load clients'), 'error')
     } finally {

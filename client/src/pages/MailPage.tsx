@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { useSearchParams } from 'react-router-dom'
 import { api } from '@/api/client'
+import { cachedApi } from '@/lib/listCache'
 import { useAuth } from '@/context/AuthContext'
 import { useConfirm } from '@/context/ConfirmContext'
 import { useToast } from '@/context/ToastContext'
@@ -149,9 +150,9 @@ export default function MailPage() {
     try {
       const [t, s, c, p] = await Promise.all([
         api<Template[]>('/api/email-templates'),
-        api<unknown>('/api/suppliers'),
-        api<unknown>('/api/clients'),
-        api<unknown>('/api/products'),
+        cachedApi<unknown>('/api/suppliers'),
+        cachedApi<unknown>('/api/clients'),
+        cachedApi<unknown>('/api/products'),
       ])
       const tpls = Array.isArray(t) ? t : []
       setTemplates(tpls)

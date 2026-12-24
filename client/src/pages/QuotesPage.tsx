@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react
 import { useSearchParams } from 'react-router-dom'
 import { useUrlSearch } from '@/hooks/useUrlSearch'
 import { api, ApiError } from '@/api/client'
+import { cachedApi, peekListCache } from '@/lib/listCache'
 import { CountryPicker } from '@/components/CountryPicker'
 import { RowActionsMenu } from '@/components/RowActionsMenu'
 import { useAuth } from '@/context/AuthContext'
@@ -217,14 +218,24 @@ export default function QuotesPage() {
   const [oEditDraft, setOEditDraft] = useState({ notes: '', receivedPrice: '' })
 
   const loadAll = useCallback(async () => {
-    setLoading(true)
+    const cachedQuotes = peekListCache<unknown>('/api/quotations')
+    if (cachedQuotes) {
+      setQuotations(unwrapList<QuotationRow>(cachedQuotes))
+      setOffers(unwrapList<OfferRow>(peekListCache<unknown>('/api/offers')))
+      setProducts(unwrapList<Product>(peekListCache<unknown>('/api/products')))
+      setClients(unwrapList<Client>(peekListCache<unknown>('/api/clients')))
+      setSuppliers(unwrapList<Supplier>(peekListCache<unknown>('/api/suppliers')))
+      setLoading(false)
+    } else {
+      setLoading(true)
+    }
     try {
       const [q, o, p, c, s] = await Promise.all([
-        api<unknown>('/api/quotations'),
-        api<unknown>('/api/offers'),
-        api<unknown>('/api/products'),
-        api<unknown>('/api/clients'),
-        api<unknown>('/api/suppliers'),
+        cachedApi<unknown>('/api/quotations'),
+        cachedApi<unknown>('/api/offers'),
+        cachedApi<unknown>('/api/products'),
+        cachedApi<unknown>('/api/clients'),
+        cachedApi<unknown>('/api/suppliers'),
       ])
       setQuotations(unwrapList<QuotationRow>(q))
       setOffers(unwrapList<OfferRow>(o))

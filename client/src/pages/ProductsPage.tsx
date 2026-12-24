@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react
 import { Link, useSearchParams } from 'react-router-dom'
 import { useUrlSearch } from '@/hooks/useUrlSearch'
 import { api, apiForm, ApiError } from '@/api/client'
+import { cachedApi, peekListCache } from '@/lib/listCache'
 import {
   ProductLinkDrafts,
   type DraftClientLink,
@@ -132,12 +133,18 @@ export default function ProductsPage() {
   const [detail, setDetail] = useState<Product | null>(null)
 
   const load = useCallback(async () => {
-    setLoading(true)
+    const cached = peekListCache<unknown>('/api/products')
+    if (cached) {
+      setProducts(unwrapList<Product>(cached))
+      setLoading(false)
+    } else {
+      setLoading(true)
+    }
     try {
       const [prods, cats, hs] = await Promise.all([
-        api<unknown>('/api/products'),
-        api<string[]>('/api/product-categories').catch(() => [] as string[]),
-        api<string[]>('/api/products/hs-codes/list').catch(() => [] as string[]),
+        cachedApi<unknown>('/api/products'),
+        cachedApi<string[]>('/api/product-categories').catch(() => [] as string[]),
+        cachedApi<string[]>('/api/products/hs-codes/list').catch(() => [] as string[]),
       ])
       setProducts(unwrapList<Product>(prods))
       setCategories(Array.isArray(cats) ? cats : [])

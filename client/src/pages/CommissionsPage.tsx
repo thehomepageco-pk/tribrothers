@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react'
 import { api } from '@/api/client'
+import { cachedApi, peekListCache } from '@/lib/listCache'
 import { RowActionsMenu } from '@/components/RowActionsMenu'
 import { useAuth } from '@/context/AuthContext'
 import { useConfirm } from '@/context/ConfirmContext'
@@ -115,7 +116,10 @@ export default function CommissionsPage() {
     if (debouncedSearch.trim()) params.set('q', debouncedSearch.trim())
     const qs = params.toString()
     try {
-      setItems(asList<Commission>(await api<unknown>(`/api/commissions${qs ? `?${qs}` : ''}`)))
+      const path = `/api/commissions${qs ? `?${qs}` : ''}`
+      const cached = peekListCache<unknown>(path)
+      if (cached) setItems(asList<Commission>(cached))
+      setItems(asList<Commission>(await cachedApi<unknown>(path)))
     } catch (e) {
       toast(errMsg(e, 'Failed to load commissions'), 'error')
     }
