@@ -1936,9 +1936,9 @@ form select {
   padding: 6px 12px;
   font-size: 0.8125rem;
   font-weight: 500;
-  color: var(--text-primary);
-  background: var(--bg-input);
-  border: 1px solid var(--border-default);
+  color: #fff;
+  background: var(--primary, #111827);
+  border: 1px solid transparent;
   border-radius: var(--radius-sm);
   cursor: pointer;
   flex-shrink: 0;

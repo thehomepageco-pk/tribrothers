@@ -3567,6 +3567,20 @@ th.checkbox-col input {
   min-width: 88px;
 }
 
+/* Keep Actions readable on clients, brokers, and letters of credit. */
+.client-actions-cell .action-btn,
+.client-actions-cell .action-menu-trigger {
+  background: var(--primary) !important;
+  color: #fff !important;
+  border-color: transparent !important;
+}
+
+.client-actions-cell .action-btn:hover,
+.client-actions-cell .action-menu-trigger:hover {
+  background: var(--primary-hover) !important;
+  color: #fff !important;
+}
+
 .action-menu-caret {
   font-size: 0.65rem;
   opacity: 0.7;
