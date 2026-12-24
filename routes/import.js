@@ -5,12 +5,21 @@ const fs = require('fs');
 const Product = require('../models/Product');
 const Client = require('../models/Client');
 const Supplier = require('../models/Supplier');
-const { requirePermission } = require('../middleware/auth');
+const { requirePermission, sessionHasPermission } = require('../middleware/auth');
 const { parseCsv, pick, escapeCsv } = require('../lib/csv-parse');
 const { extractPdfText, extractEntitiesWithAi } = require('../lib/import-ai');
 
 const router = express.Router();
 const canEdit = requirePermission('canEdit');
+
+function requireImportPage(req, res, next) {
+  const type = String(req.params.type || '').toLowerCase();
+  const permission = type === 'products' || type === 'clients' || type === 'suppliers' ? type : '';
+  if (permission && !sessionHasPermission(req, permission)) {
+    return res.status(403).json({ error: 'Permission denied', code: 'PERMISSION_DENIED', permission });
+  }
+  next();
+}
 
 const uploadDir = path.join(__dirname, '..', 'uploads', 'imports');
 if (!fs.existsSync(uploadDir)) fs.mkdirSync(uploadDir, { recursive: true });
@@ -545,7 +554,7 @@ function cleanup(file) {
   }
 }
 
-router.get('/import/template/:type', canEdit, (req, res) => {
+router.get('/import/template/:type', canEdit, requireImportPage, (req, res) => {
   const type = String(req.params.type || '').toLowerCase();
   const tpl = TEMPLATES[type];
   if (!tpl) return res.status(400).json({ error: 'Unknown template type' });
@@ -555,7 +564,7 @@ router.get('/import/template/:type', canEdit, (req, res) => {
   res.send(csv);
 });
 
-router.get('/import/format/:type', canEdit, (req, res) => {
+router.get('/import/format/:type', canEdit, requireImportPage, (req, res) => {
   const type = String(req.params.type || '').toLowerCase();
   const tpl = TEMPLATES[type];
   if (!tpl) return res.status(400).json({ error: 'Unknown type' });
@@ -568,7 +577,7 @@ router.get('/import/format/:type', canEdit, (req, res) => {
   });
 });
 
-router.post('/import/csv/:type', canEdit, importUpload.single('file'), async (req, res) => {
+router.post('/import/csv/:type', canEdit, requireImportPage, importUpload.single('file'), async (req, res) => {
   const type = String(req.params.type || '').toLowerCase();
   if (!TEMPLATES[type]) {
     cleanup(req.file);
@@ -599,7 +608,7 @@ router.post('/import/csv/:type', canEdit, importUpload.single('file'), async (re
   }
 });
 
-router.post('/import/ai/:type', canEdit, importUpload.single('file'), async (req, res) => {
+router.post('/import/ai/:type', canEdit, requireImportPage, importUpload.single('file'), async (req, res) => {
   const type = String(req.params.type || '').toLowerCase();
   if (type !== 'clients' && type !== 'suppliers') {
     cleanup(req.file);

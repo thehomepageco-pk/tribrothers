@@ -36,7 +36,7 @@ module.exports = function createBrokersRouter({ upload, uploadsDir }) {
     }
   });
 
-  router.post('/', canEdit, docsUpload, async (req, res) => {
+  router.post('/', requirePermission('quotes'), canEdit, docsUpload, async (req, res) => {
     try {
       const body = req.body || {};
       const name = String(body.name || '').trim();
@@ -60,7 +60,7 @@ module.exports = function createBrokersRouter({ upload, uploadsDir }) {
     }
   });
 
-  router.put('/:id', canEdit, docsUpload, async (req, res) => {
+  router.put('/:id', requirePermission('quotes'), canEdit, docsUpload, async (req, res) => {
     try {
       const existing = await Broker.findById(req.params.id);
       if (!existing) return res.status(404).json({ error: 'Broker not found' });
@@ -82,7 +82,7 @@ module.exports = function createBrokersRouter({ upload, uploadsDir }) {
     }
   });
 
-  router.delete('/:id', canDelete, async (req, res) => {
+  router.delete('/:id', requirePermission('quotes'), canDelete, async (req, res) => {
     try {
       const existing = await Broker.findById(req.params.id);
       if (!existing) return res.status(404).json({ error: 'Broker not found' });
@@ -100,7 +100,7 @@ module.exports = function createBrokersRouter({ upload, uploadsDir }) {
     }
   });
 
-  router.delete('/:id/documents/:filename', canEdit, async (req, res) => {
+  router.delete('/:id/documents/:filename', requirePermission('quotes'), canEdit, async (req, res) => {
     try {
       const existing = await Broker.findById(req.params.id);
       if (!existing) return res.status(404).json({ error: 'Broker not found' });

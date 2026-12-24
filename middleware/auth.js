@@ -132,17 +132,26 @@ function hasTempAccess(req, permKey) {
   return false;
 }
 
+function sessionHasPermission(req, permKey) {
+  if (!req.session || !req.session.isAuthenticated) return false;
+  if (req.session.role === 'admin') return true;
+  const perms = req.session.permissions || {};
+  if (permKey === 'mail') {
+    if (perms.canEmail) return true;
+  } else if (perms[permKey]) {
+    return true;
+  }
+  if (overrideAllows(req, permKey)) return true;
+  if (hasTempAccess(req, permKey)) return true;
+  return false;
+}
+
 function requirePermission(permKey) {
   return (req, res, next) => {
     if (!req.session || !req.session.isAuthenticated) {
       return res.status(401).json({ error: 'Authentication required' });
     }
-    if (req.session.role === 'admin') return next();
-    const perms = req.session.permissions || {};
-    if (perms[permKey]) return next();
-
-    if (overrideAllows(req, permKey)) return next();
-    if (hasTempAccess(req, permKey)) return next();
+    if (sessionHasPermission(req, permKey)) return next();
 
     const needsUnlock = ACTION_OVERRIDE_KEYS.has(permKey);
     return res.status(403).json({
@@ -155,6 +164,20 @@ function requirePermission(permKey) {
   };
 }
 
+function requireAnyPermission(...permKeys) {
+  return (req, res, next) => {
+    if (!req.session || !req.session.isAuthenticated) {
+      return res.status(401).json({ error: 'Authentication required' });
+    }
+    if (permKeys.some((key) => sessionHasPermission(req, key))) return next();
+    return res.status(403).json({
+      error: 'Permission denied',
+      code: 'PERMISSION_DENIED',
+      permission: permKeys[0],
+    });
+  };
+}
+
 function requirePageAccess(pageKey) {
   return requirePermission(pageKey);
 }
@@ -163,7 +186,9 @@ module.exports = {
   requireAuth,
   requireAdmin,
   requirePermission,
+  requireAnyPermission,
   requirePageAccess,
+  sessionHasPermission,
   hasAdminOverride,
   getAdminOverrideStatus,
   clearExpiredAdminOverride,

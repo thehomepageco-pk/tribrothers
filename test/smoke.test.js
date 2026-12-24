@@ -1,7 +1,7 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const { parsePagination, paginatedResponse } = require('../lib/pagination');
-const { requireAuth, requirePermission } = require('../middleware/auth');
+const { requireAuth, requirePermission, requireAnyPermission } = require('../middleware/auth');
 
 test('parsePagination defaults', () => {
   const p = parsePagination({});
@@ -30,4 +30,13 @@ test('requirePermission allows admin', () => {
   const mw = requirePermission('canDelete');
   mw({ session: { isAuthenticated: true, role: 'admin' } }, {}, () => { called = true; });
   assert.equal(called, true);
+});
+
+test('requireAnyPermission rejects staff without the page', () => {
+  let status = null;
+  const mw = requireAnyPermission('products', 'quotes');
+  const req = { session: { isAuthenticated: true, role: 'staff', permissions: { products: false, quotes: false } } };
+  const res = { status(code) { status = code; return this; }, json() {} };
+  mw(req, res, () => { status = 200; });
+  assert.equal(status, 403);
 });

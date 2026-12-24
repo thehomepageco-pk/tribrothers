@@ -254,9 +254,9 @@ export default function ReportsPage() {
 
   const primaryStats = [
     { title: 'Business revenue', value: money(s.businessRevenue), cur: n(s.businessRevenue), prev: n(s.prevBusinessRevenue), sub: 'Invoices + commission' },
-    { title: 'Commission earned', value: money(s.commissionTotal), cur: n(s.commissionTotal), prev: n(s.prevCommissionTotal), sub: `${n(s.indentQtyMt).toFixed(2)} MT indents` },
+    { title: 'Commission earned', value: money(s.commissionTotal), cur: n(s.commissionTotal), prev: n(s.prevCommissionTotal), sub: 'Client and supplier commissions' },
     { title: 'Invoiced', value: money(s.invoicedTotal), cur: n(s.invoicedTotal), prev: n(s.prevInvoicedTotal), sub: `${n(s.invoices)} invoices` },
-    { title: 'Payments received', value: money(s.paymentsTotal), cur: n(s.paymentsTotal), prev: n(s.prevPaymentsTotal), sub: '' },
+    { title: 'Payments received', value: money(s.paymentsTotal), cur: n(s.paymentsTotal), prev: n(s.prevPaymentsTotal), sub: 'Invoice and commission receipts' },
   ]
   const pipelineStats = [
     { title: 'Contract value', value: money(s.contractValue), cur: n(s.contractValue), prev: n(s.prevContractValue), sub: `${n(s.contracts)} contracts` },
@@ -575,7 +575,7 @@ export default function ReportsPage() {
       </div>
       <div className="table-wrap" style={{ marginBottom: 24 }}>
         <table>
-          <thead><tr><th>Payment date</th><th>Invoice #</th><th>Client</th><th>Method</th><th>Amount</th></tr></thead>
+          <thead><tr><th>Payment date</th><th>Invoice / commission</th><th>Party</th><th>Method</th><th>Amount</th></tr></thead>
           <tbody>
             {(ops.payments ?? []).length === 0 ? (
               <tr><td colSpan={5} className="empty-state">No payments in this period</td></tr>

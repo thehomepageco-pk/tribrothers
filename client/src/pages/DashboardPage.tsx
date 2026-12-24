@@ -81,7 +81,8 @@ function centerOf(el: HTMLElement | null, board: HTMLElement | null) {
 }
 
 export default function DashboardPage() {
-  const { isAdmin, user, canDelete } = useAuth()
+  const { isAdmin, user, canDelete, can } = useAuth()
+  const canQuotes = can('quotes')
   const { toast } = useToast()
   const { confirm } = useConfirm()
   const qc = useQueryClient()
@@ -567,7 +568,7 @@ export default function DashboardPage() {
         </div>
       </section>
 
-      <section className="dash-ops" aria-label="Operations">
+      {canQuotes ? <section className="dash-ops" aria-label="Operations">
         <div className="dash-ops-head">
           <h2>Operations</h2>
           <p>Live mix of shipments, indents, contracts, and commissions. Tap a slice for details.</p>
@@ -653,7 +654,7 @@ export default function DashboardPage() {
             </div>
           </div>
         </div>
-      </section>
+      </section> : null}
 
       {!isAdmin && myOpenTasks.length > 0 ? (
         <section className="dash-my-work" aria-label="My tasks" id="assign-work">

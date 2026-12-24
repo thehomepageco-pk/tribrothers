@@ -451,6 +451,7 @@ export default function QuotesPage() {
     if (!qForm.productId) return toast('Select a product', 'error')
     if (!qForm.clientIds.length) return toast('Select at least one client', 'error')
     if (finalPrice == null) return toast('Final price is required', 'error')
+    if (finalPrice < 0) return toast('Final price cannot be negative', 'error')
 
     const linkedOffer = qForm.offerId ? offers.find((o) => o._id === qForm.offerId) : undefined
 

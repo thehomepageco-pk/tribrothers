@@ -195,7 +195,7 @@ module.exports = function createLcRouter({ upload, uploadsDir }) {
     }
   });
 
-  router.post('/', canEdit, docsUpload, async (req, res) => {
+  router.post('/', requirePermission('quotes'), canEdit, docsUpload, async (req, res) => {
     try {
       const body = req.body || {};
       const indentId = body.indent || body.indentId;
@@ -204,6 +204,9 @@ module.exports = function createLcRouter({ upload, uploadsDir }) {
       if (!indent) return res.status(404).json({ error: 'Indent not found' });
       const lcNumber = String(body.lcNumber || '').trim();
       if (!lcNumber) return res.status(400).json({ error: 'LC number is required' });
+      if (body.lcValue != null && body.lcValue !== '' && !(Number(body.lcValue) >= 0)) {
+        return res.status(400).json({ error: 'LC value cannot be negative' });
+      }
       const bank = defaultSupplierBank(indent);
       const documents = applyDocumentUpdates([], req.files, body.removeDocuments, uploadsDir);
 
@@ -249,11 +252,14 @@ module.exports = function createLcRouter({ upload, uploadsDir }) {
       res.status(201).json(populated);
     } catch (err) {
       if (err.code === 11000) return res.status(400).json({ error: 'LC number already exists' });
+      if (err.name === 'ValidationError' || err.name === 'CastError') {
+        return res.status(400).json({ error: err.message });
+      }
       res.status(500).json({ error: err.message });
     }
   });
 
-  router.put('/:id', canEdit, docsUpload, async (req, res) => {
+  router.put('/:id', requirePermission('quotes'), canEdit, docsUpload, async (req, res) => {
     try {
       const existing = await LetterOfCredit.findById(req.params.id);
       if (!existing) return res.status(404).json({ error: 'LC not found' });
@@ -266,7 +272,10 @@ module.exports = function createLcRouter({ upload, uploadsDir }) {
       }
       if (body.lcShipmentDate !== undefined) existing.lcShipmentDate = body.lcShipmentDate || null;
       if (body.negotiationDate !== undefined) existing.negotiationDate = body.negotiationDate || null;
-      if (body.lcValue != null) existing.lcValue = Number(body.lcValue) || 0;
+      if (body.lcValue != null && body.lcValue !== '') {
+        if (!(Number(body.lcValue) >= 0)) return res.status(400).json({ error: 'LC value cannot be negative' });
+        existing.lcValue = Number(body.lcValue);
+      }
       if (body.currency != null) existing.currency = String(body.currency).trim().toUpperCase();
       if (body.openingBank != null) existing.openingBank = String(body.openingBank).trim();
       if (body.status != null) existing.status = body.status;
@@ -312,11 +321,14 @@ module.exports = function createLcRouter({ upload, uploadsDir }) {
       res.json(populated);
     } catch (err) {
       if (err.code === 11000) return res.status(400).json({ error: 'LC number already exists' });
+      if (err.name === 'ValidationError' || err.name === 'CastError') {
+        return res.status(400).json({ error: err.message });
+      }
       res.status(500).json({ error: err.message });
     }
   });
 
-  router.delete('/:id', canDelete, async (req, res) => {
+  router.delete('/:id', requirePermission('quotes'), canDelete, async (req, res) => {
     try {
       const existing = await LetterOfCredit.findById(req.params.id);
       if (!existing) return res.status(404).json({ error: 'LC not found' });
@@ -328,7 +340,7 @@ module.exports = function createLcRouter({ upload, uploadsDir }) {
     }
   });
 
-  router.delete('/:id/documents/:filename', canEdit, async (req, res) => {
+  router.delete('/:id/documents/:filename', requirePermission('quotes'), canEdit, async (req, res) => {
     try {
       const existing = await LetterOfCredit.findById(req.params.id);
       if (!existing) return res.status(404).json({ error: 'LC not found' });

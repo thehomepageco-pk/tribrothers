@@ -68,7 +68,7 @@ const {
 const { computeIndentCommissionDetails } = require('./lib/commission-calc');
 const { buildIndentPrintHtml } = require('./lib/indent-print');
 const CURRENCIES = require('./lib/currencies');
-const { requireAuth, requireAdmin, requirePermission, getAdminOverrideStatus, DEFAULT_OVERRIDE_MS } = require('./middleware/auth');
+const { requireAuth, requireAdmin, requirePermission, requireAnyPermission, sessionHasPermission, getAdminOverrideStatus, DEFAULT_OVERRIDE_MS } = require('./middleware/auth');
 const tasksNotificationsRouter = require('./routes/tasks-notifications');
 
 const app = express();
@@ -79,6 +79,13 @@ const isProd = process.env.NODE_ENV === 'production';
 // Needed when running behind a reverse proxy/tunnel (e.g. ngrok), so req.ip and
 // express-rate-limit can use X-Forwarded-* safely.
 app.set('trust proxy', 1);
+
+app.param('id', (req, res, next, id) => {
+  if (!/^[a-fA-F0-9]{24}$/.test(String(id || ''))) {
+    return res.status(400).json({ error: 'Invalid id' });
+  }
+  next();
+});
 
 // Security headers
 app.use(helmet({
@@ -768,6 +775,30 @@ app.use('/api', async (req, res, next) => {
   }
   next();
 });
+
+const catalogRead = {
+  products: requireAnyPermission('products', 'quotes', 'clients', 'suppliers', 'mail'),
+  clients: requireAnyPermission('clients', 'quotes', 'products', 'suppliers', 'mail'),
+  suppliers: requireAnyPermission('suppliers', 'quotes', 'products', 'clients', 'mail'),
+};
+const catalogWrite = {
+  products: requireAnyPermission('products', 'quotes'),
+  clients: requireAnyPermission('clients', 'quotes'),
+  suppliers: requireAnyPermission('suppliers', 'quotes'),
+};
+
+function guardCatalog(readMw, writeMw) {
+  return (req, res, next) => (req.method === 'GET' ? readMw : writeMw)(req, res, next);
+}
+
+app.use('/api/products', guardCatalog(catalogRead.products, catalogWrite.products));
+app.use('/api/product-categories', catalogRead.products);
+app.use('/api/clients', guardCatalog(catalogRead.clients, catalogWrite.clients));
+app.use('/api/suppliers', guardCatalog(catalogRead.suppliers, catalogWrite.suppliers));
+app.use('/api/supplier-products', guardCatalog(catalogRead.suppliers, catalogWrite.suppliers));
+app.use('/api/product-clients', guardCatalog(catalogRead.products, catalogWrite.products));
+app.use('/api/quotations', requirePermission('quotes'));
+app.use('/api/offers', requirePermission('quotes'));
 
 app.get('/api/session/timeout', async (req, res) => {
   const timeoutMs = await getSessionTimeoutMs();
@@ -1850,7 +1881,7 @@ app.get('/api/suppliers/:id', async (req, res) => {
   }
 });
 
-app.get('/api/suppliers/:id/bank-accounts', requirePermission('suppliers'), async (req, res) => {
+app.get('/api/suppliers/:id/bank-accounts', requireAnyPermission('suppliers', 'quotes'), async (req, res) => {
   try {
     const supplier = await Supplier.findById(req.params.id).select('companyName bankAccounts').lean();
     if (!supplier) return res.status(404).json({ error: 'Supplier not found' });
@@ -3050,6 +3081,9 @@ app.post('/api/quotations', canEdit, async (req, res) => {
     if (!productId || (finalPriceNum === null || finalPriceNum === undefined || isNaN(finalPriceNum))) {
       return res.status(400).json({ error: 'Product and final price are required' });
     }
+    if (finalPriceNum < 0) {
+      return res.status(400).json({ error: 'Final price cannot be negative' });
+    }
     const ids = Array.isArray(clientIds) ? clientIds : (clientId ? [clientId] : []);
     if (ids.length === 0) {
       return res.status(400).json({ error: 'Select at least one client' });
@@ -3160,7 +3194,13 @@ app.put('/api/quotations/:id', canEdit, async (req, res) => {
       updateData[key] = raw === null || raw === '' || !Number.isFinite(n) ? null : n;
     }
     const fp = finalPrice != null ? finalPrice : price;
-    if (fp !== undefined) updateData.finalPrice = Number(fp);
+    if (fp !== undefined) {
+      const nextPrice = Number(fp);
+      if (!Number.isFinite(nextPrice) || nextPrice < 0) {
+        return res.status(400).json({ error: 'Final price cannot be negative' });
+      }
+      updateData.finalPrice = nextPrice;
+    }
     if (notes !== undefined) updateData.notes = notes;
 
     const updated = await Quotation.findByIdAndUpdate(
@@ -5209,6 +5249,11 @@ app.post('/api/invoices/:id/payments', requirePermission('quotes'), canEdit, asy
     const body = req.body || {};
     const amount = Number(body.amount);
     if (!(amount > 0)) return res.status(400).json({ error: 'Payment amount must be greater than 0' });
+    const current = await enrichInvoice(invoice);
+    const outstanding = Number(current.balance) || 0;
+    if (amount - outstanding > 0.0001) {
+      return res.status(400).json({ error: 'Payment amount cannot exceed the outstanding balance' });
+    }
     const payment = await Payment.create({
       invoice: invoice._id,
       amount,
@@ -5351,6 +5396,11 @@ app.post('/api/commissions/:id/payments', requirePermission('quotes'), canEdit, 
     const body = req.body || {};
     const amount = Number(body.amount);
     if (!(amount > 0)) return res.status(400).json({ error: 'Payment amount must be greater than 0' });
+    const current = await enrichCommission(commission);
+    const outstanding = Number(current.balance) || 0;
+    if (amount - outstanding > 0.0001) {
+      return res.status(400).json({ error: 'Payment amount cannot exceed the outstanding balance' });
+    }
     const payment = await CommissionPayment.create({
       commission: commission._id,
       amount,
@@ -5424,6 +5474,12 @@ app.post('/api/offers', canEdit, async (req, res) => {
       return res.status(400).json({
         error: 'Choose a valid product and a valid supplier. Both are required to create an offer.',
       });
+    }
+    if (supplierPrice !== undefined && supplierPrice !== null && supplierPrice !== '') {
+      const priceNum = Number(supplierPrice);
+      if (!Number.isFinite(priceNum) || priceNum < 0) {
+        return res.status(400).json({ error: 'Supplier price cannot be negative' });
+      }
     }
 
     const product = await Product.findById(productId);
@@ -5649,25 +5705,38 @@ app.get('/api/dashboard/stats', requirePermission('dashboard'), async (req, res)
 
     const totals = quotationSum[0] || { total: 0, avgMargin: 0 };
     const recent = recentQuotationSum[0] || { total: 0, count: 0 };
+    const canProducts = sessionHasPermission(req, 'products');
+    const canClients = sessionHasPermission(req, 'clients');
+    const canSuppliers = sessionHasPermission(req, 'suppliers');
+    const canQuotes = sessionHasPermission(req, 'quotes');
+    const visibleAttention = attention.filter((item) => {
+      const href = String(item.href || '');
+      if (href.includes('indent') || href.includes('contract') || href.includes('shipment') || href.includes('invoice') || href.includes('quotes')) {
+        return canQuotes;
+      }
+      return true;
+    });
     res.json({
       counts: {
-        products: productCount,
-        clients: clientCount,
-        suppliers: supplierCount,
-        quotations: quotationCount,
-        offers: offerCount,
-        contracts: contractCount,
-        indents: indentCount,
-        shipments: shipmentCount,
-        invoices: invoiceCount,
+        products: canProducts ? productCount : 0,
+        clients: canClients ? clientCount : 0,
+        suppliers: canSuppliers ? supplierCount : 0,
+        quotations: canQuotes ? quotationCount : 0,
+        offers: canQuotes ? offerCount : 0,
+        contracts: canQuotes ? contractCount : 0,
+        indents: canQuotes ? indentCount : 0,
+        shipments: canQuotes ? shipmentCount : 0,
+        invoices: canQuotes ? invoiceCount : 0,
       },
-      revenue: { totalQuoted: totals.total || 0, avgMargin: totals.avgMargin || 0, last7Days: recent.total || 0, last7DaysCount: recent.count || 0 },
-      shipmentPipeline,
-      recentShipments: recentShipmentCards,
-      recentQuotations,
-      recentOffers,
-      recentActivity,
-      attention: attention.slice(0, 8),
+      revenue: canQuotes
+        ? { totalQuoted: totals.total || 0, avgMargin: totals.avgMargin || 0, last7Days: recent.total || 0, last7DaysCount: recent.count || 0 }
+        : { totalQuoted: 0, avgMargin: 0, last7Days: 0, last7DaysCount: 0 },
+      shipmentPipeline: canQuotes ? shipmentPipeline : [],
+      recentShipments: canQuotes ? recentShipmentCards : [],
+      recentQuotations: canQuotes ? recentQuotations : [],
+      recentOffers: canQuotes ? recentOffers : [],
+      recentActivity: sessionHasPermission(req, 'sessions') ? recentActivity : [],
+      attention: visibleAttention.slice(0, 8),
     });
   } catch (err) {
     console.error('❌ Dashboard stats error:', err);
@@ -6030,17 +6099,21 @@ app.get('/api/search', async (req, res) => {
     const regex = new RegExp(q.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i');
     const Broker = require('./models/Broker');
     const LetterOfCredit = require('./models/LetterOfCredit');
+    const canProducts = sessionHasPermission(req, 'products') || sessionHasPermission(req, 'quotes');
+    const canClients = sessionHasPermission(req, 'clients') || sessionHasPermission(req, 'quotes');
+    const canSuppliers = sessionHasPermission(req, 'suppliers') || sessionHasPermission(req, 'quotes');
+    const canQuotes = sessionHasPermission(req, 'quotes');
     const [products, clients, suppliers, contracts, indents, shipments, invoices, brokers, lettersOfCredit] =
       await Promise.all([
-        Product.find({ $or: [{ name: regex }, { category: regex }, { hsCode: regex }] }).limit(10).select('name category hsCode'),
-        Client.find({ $or: [{ companyName: regex }, { city: regex }, { country: regex }] }).limit(10).select('companyName city country'),
-        Supplier.find({ $or: [{ companyName: regex }, { city: regex }, { country: regex }] }).limit(10).select('companyName city country'),
-        SalesContract.find({ contractNumber: regex }).limit(8).select('contractNumber'),
-        Indent.find({ indentNumber: regex }).limit(8).select('indentNumber'),
-        Shipment.find({ $or: [{ shipmentNumber: regex }, { blNumber: regex }] }).limit(8).select('shipmentNumber blNumber'),
-        Invoice.find({ invoiceNumber: regex }).limit(8).select('invoiceNumber'),
-        Broker.find({ $or: [{ name: regex }, { companyName: regex }] }).limit(8).select('name companyName'),
-        LetterOfCredit.find({ lcNumber: regex }).limit(8).select('lcNumber'),
+        canProducts ? Product.find({ $or: [{ name: regex }, { category: regex }, { hsCode: regex }] }).limit(10).select('name category hsCode') : [],
+        canClients ? Client.find({ $or: [{ companyName: regex }, { city: regex }, { country: regex }] }).limit(10).select('companyName city country') : [],
+        canSuppliers ? Supplier.find({ $or: [{ companyName: regex }, { city: regex }, { country: regex }] }).limit(10).select('companyName city country') : [],
+        canQuotes ? SalesContract.find({ contractNumber: regex }).limit(8).select('contractNumber') : [],
+        canQuotes ? Indent.find({ indentNumber: regex }).limit(8).select('indentNumber') : [],
+        canQuotes ? Shipment.find({ $or: [{ shipmentNumber: regex }, { blNumber: regex }] }).limit(8).select('shipmentNumber blNumber') : [],
+        canQuotes ? Invoice.find({ invoiceNumber: regex }).limit(8).select('invoiceNumber') : [],
+        canQuotes ? Broker.find({ $or: [{ name: regex }, { companyName: regex }] }).limit(8).select('name companyName') : [],
+        canQuotes ? LetterOfCredit.find({ lcNumber: regex }).limit(8).select('lcNumber') : [],
       ]);
     res.json({ products, clients, suppliers, contracts, indents, shipments, invoices, brokers, lettersOfCredit });
   } catch (err) {
@@ -6052,6 +6125,19 @@ app.get('/api/search', async (req, res) => {
 app.get('/api/export/:type', async (req, res) => {
   try {
     const { type } = req.params;
+    const exportPermission = {
+      clients: 'clients',
+      suppliers: 'suppliers',
+      products: 'products',
+      quotations: 'quotes',
+      contracts: 'quotes',
+      indents: 'quotes',
+      shipments: 'quotes',
+      invoices: 'quotes',
+    }[type];
+    if (exportPermission && !sessionHasPermission(req, exportPermission)) {
+      return res.status(403).json({ error: 'Permission denied', code: 'PERMISSION_DENIED', permission: exportPermission });
+    }
     let rows = [];
     let filename = 'export.csv';
     if (type === 'clients') {
@@ -6197,6 +6283,28 @@ function sumIndentsCommissionUsd(indents, usdToPkrRate) {
   }, 0);
 }
 
+function commissionEarnedMatch(start, end) {
+  return {
+    status: { $ne: 'Cancelled' },
+    $or: [
+      { earnedDate: { $gte: start, $lte: end } },
+      {
+        $and: [
+          { $or: [{ earnedDate: null }, { earnedDate: { $exists: false } }] },
+          { createdAt: { $gte: start, $lte: end } },
+        ],
+      },
+    ],
+  };
+}
+
+function sumCommissionsUsd(commissions, usdToPkrRate) {
+  return (commissions || []).reduce(
+    (sum, row) => sum + amountInUsd(row.amount, row.currency, usdToPkrRate),
+    0
+  );
+}
+
 function shipmentDateMatchFilter(start, end) {
   const byShipment = dateFieldMatchFilter('shipmentDate', start, end);
   const byEtd = dateFieldMatchFilter('etd', start, end);
@@ -6277,6 +6385,10 @@ app.get('/api/reports/summary', requirePermission('quotes'), async (req, res) =>
       prevInvoices,
       payments,
       prevPayments,
+      commissions,
+      prevCommissions,
+      commissionPayments,
+      prevCommissionPayments,
       shipmentCount,
       prevShipmentCount,
       contractCount,
@@ -6323,6 +6435,10 @@ app.get('/api/reports/summary', requirePermission('quotes'), async (req, res) =>
       Invoice.find(prevInvoiceMatch).lean(),
       Payment.find(paymentMatch).lean(),
       Payment.find(prevPaymentMatch).lean(),
+      Commission.find(commissionEarnedMatch(range.start, range.end)).select('amount currency earnedDate createdAt').lean(),
+      Commission.find(commissionEarnedMatch(prevStart, prevEnd)).select('amount currency earnedDate createdAt').lean(),
+      CommissionPayment.find(paymentMatch).lean(),
+      CommissionPayment.find(prevPaymentMatch).lean(),
       Shipment.countDocuments(shipmentMatch),
       Shipment.countDocuments(shipmentDateMatchFilter(prevStart, prevEnd)),
       SalesContract.countDocuments(contractMatch),
@@ -6338,12 +6454,12 @@ app.get('/api/reports/summary', requirePermission('quotes'), async (req, res) =>
 
     const contractValue = sumContractsValueUsd(contracts, usdToPkrRate);
     const prevContractValue = sumContractsValueUsd(prevContracts, usdToPkrRate);
-    const commissionTotal = sumIndentsCommissionUsd(indents, usdToPkrRate);
-    const prevCommissionTotal = sumIndentsCommissionUsd(prevIndents, usdToPkrRate);
+    const commissionTotal = sumCommissionsUsd(commissions, usdToPkrRate);
+    const prevCommissionTotal = sumCommissionsUsd(prevCommissions, usdToPkrRate);
     const invoicedTotal = sumInvoicesUsd(invoices, usdToPkrRate);
     const prevInvoicedTotal = sumInvoicesUsd(prevInvoices, usdToPkrRate);
-    const paymentsTotal = sumPaymentsUsd(payments, usdToPkrRate);
-    const prevPaymentsTotal = sumPaymentsUsd(prevPayments, usdToPkrRate);
+    const paymentsTotal = sumPaymentsUsd(payments, usdToPkrRate) + sumPaymentsUsd(commissionPayments, usdToPkrRate);
+    const prevPaymentsTotal = sumPaymentsUsd(prevPayments, usdToPkrRate) + sumPaymentsUsd(prevCommissionPayments, usdToPkrRate);
     const indentQtyMt = indents.reduce((s, i) => s + indentQtyInMt(i), 0);
     const businessRevenue = invoicedTotal + commissionTotal;
 
@@ -6421,7 +6537,7 @@ app.get('/api/reports/timeline', requirePermission('quotes'), async (req, res) =
 
     const seriesMap = Object.fromEntries(buckets.map((b) => [b.key, emptyBucket()]));
 
-    const [quotations, offers, contracts, indents, invoices, payments] = await Promise.all([
+    const [quotations, offers, contracts, indents, invoices, payments, commissions, commissionPayments] = await Promise.all([
       Quotation.find(quoteMatch).select('finalPrice margin createdAt').lean(),
       Offer.find(quoteMatch).select('createdAt').lean(),
       SalesContract.find(dateFieldMatchFilter('contractDate', range.start, range.end)).lean(),
@@ -6430,6 +6546,8 @@ app.get('/api/reports/timeline', requirePermission('quotes'), async (req, res) =
         .lean(),
       Invoice.find(dateFieldMatchFilter('invoiceDate', range.start, range.end)).lean(),
       Payment.find(dateFieldMatchFilter('paymentDate', range.start, range.end)).lean(),
+      Commission.find(commissionEarnedMatch(range.start, range.end)).select('amount currency earnedDate createdAt').lean(),
+      CommissionPayment.find(dateFieldMatchFilter('paymentDate', range.start, range.end)).lean(),
     ]);
 
     quotations.forEach((q) => {
@@ -6456,8 +6574,12 @@ app.get('/api/reports/timeline', requirePermission('quotes'), async (req, res) =
       const key = timelineBucketKey(ind.indentDate, granularity);
       if (!seriesMap[key]) return;
       seriesMap[key].indents += 1;
-      const details = reportIndentCommission(ind);
-      seriesMap[key].commission += amountInUsd(details.amount, details.currency, usdToPkrRate);
+    });
+
+    commissions.forEach((row) => {
+      const key = timelineBucketKey(row.earnedDate || row.createdAt, granularity);
+      if (!seriesMap[key]) return;
+      seriesMap[key].commission += amountInUsd(row.amount, row.currency, usdToPkrRate);
     });
 
     invoices.forEach((inv) => {
@@ -6468,6 +6590,11 @@ app.get('/api/reports/timeline', requirePermission('quotes'), async (req, res) =
     });
 
     payments.forEach((p) => {
+      const key = timelineBucketKey(p.paymentDate, granularity);
+      if (seriesMap[key]) seriesMap[key].payments += amountInUsd(p.amount, p.currency, usdToPkrRate);
+    });
+
+    commissionPayments.forEach((p) => {
       const key = timelineBucketKey(p.paymentDate, granularity);
       if (seriesMap[key]) seriesMap[key].payments += amountInUsd(p.amount, p.currency, usdToPkrRate);
     });
@@ -6580,9 +6707,10 @@ app.get('/api/reports/operations', requirePermission('quotes'), async (req, res)
     const currencySettings = await loadReportCurrencySettings();
     const { usdToPkrRate } = currencySettings;
 
-    const [indents, contracts, invoices, payments, shipments] = await Promise.all([
+    const [indents, contracts, invoices, payments, commissionPayments, shipments] = await Promise.all([
       Indent.find(dateFieldMatchFilter('indentDate', range.start, range.end))
         .populate(REPORT_INDENT_CONTRACT_POPULATE)
+        .populate('client', 'companyName')
         .populate('lines.client', 'companyName')
         .populate('lines.product', 'name')
         .sort({ indentDate: -1 })
@@ -6598,6 +6726,10 @@ app.get('/api/reports/operations', requirePermission('quotes'), async (req, res)
         .lean(),
       Payment.find(dateFieldMatchFilter('paymentDate', range.start, range.end))
         .populate({ path: 'invoice', select: 'invoiceNumber client', populate: { path: 'client', select: 'companyName' } })
+        .sort({ paymentDate: -1 })
+        .lean(),
+      CommissionPayment.find(dateFieldMatchFilter('paymentDate', range.start, range.end))
+        .populate({ path: 'commission', select: 'commissionNumber partyLabel' })
         .sort({ paymentDate: -1 })
         .lean(),
       Shipment.find(shipmentDateMatchFilter(range.start, range.end))
@@ -6619,7 +6751,7 @@ app.get('/api/reports/operations', requirePermission('quotes'), async (req, res)
         commissionCurrency: details.currency || ind.commissionCurrency || 'USD',
         commissionTotal: details.amount,
         commissionUsd: amountInUsd(details.amount, details.currency, usdToPkrRate),
-        clients: (ind.lines || []).map((l) => l.client?.companyName).filter(Boolean).join(', '),
+        clients: (ind.lines || []).map((l) => l.client?.companyName).filter(Boolean).join(', ') || ind.client?.companyName || '',
       };
     });
 
@@ -6642,15 +6774,26 @@ app.get('/api/reports/operations', requirePermission('quotes'), async (req, res)
       currency: inv.currency || 'USD',
     }));
 
-    const paymentRows = payments.map((p) => ({
-      paymentDate: p.paymentDate,
-      invoiceNumber: p.invoice?.invoiceNumber || '',
-      clientName: p.invoice?.client?.companyName || '',
-      amount: p.amount,
-      amountUsd: amountInUsd(p.amount, p.currency, usdToPkrRate),
-      currency: p.currency || 'USD',
-      method: p.method,
-    }));
+    const paymentRows = [
+      ...payments.map((p) => ({
+        paymentDate: p.paymentDate,
+        invoiceNumber: p.invoice?.invoiceNumber || '',
+        clientName: p.invoice?.client?.companyName || '',
+        amount: p.amount,
+        amountUsd: amountInUsd(p.amount, p.currency, usdToPkrRate),
+        currency: p.currency || 'USD',
+        method: p.method,
+      })),
+      ...commissionPayments.map((p) => ({
+        paymentDate: p.paymentDate,
+        invoiceNumber: p.commission?.commissionNumber || '',
+        clientName: p.commission?.partyLabel || '',
+        amount: p.amount,
+        amountUsd: amountInUsd(p.amount, p.currency, usdToPkrRate),
+        currency: p.currency || 'USD',
+        method: p.method,
+      })),
+    ].sort((a, b) => new Date(b.paymentDate || 0) - new Date(a.paymentDate || 0));
 
     res.json({
       range: { label: range.label, mode: range.mode },
