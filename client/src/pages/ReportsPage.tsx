@@ -253,10 +253,10 @@ export default function ReportsPage() {
   const years = Array.from({ length: 7 }, (_, i) => String(now.getFullYear() - i))
 
   const primaryStats = [
-    { title: 'Business revenue', value: money(s.businessRevenue), cur: n(s.businessRevenue), prev: n(s.prevBusinessRevenue), sub: 'Invoices + commission' },
+    { title: 'Invoice revenue', value: money(s.invoicedTotal), cur: n(s.invoicedTotal), prev: n(s.prevInvoicedTotal), sub: `${n(s.invoices)} invoices` },
     { title: 'Commission earned', value: money(s.commissionTotal), cur: n(s.commissionTotal), prev: n(s.prevCommissionTotal), sub: 'Client and supplier commissions' },
-    { title: 'Invoiced', value: money(s.invoicedTotal), cur: n(s.invoicedTotal), prev: n(s.prevInvoicedTotal), sub: `${n(s.invoices)} invoices` },
-    { title: 'Payments received', value: money(s.paymentsTotal), cur: n(s.paymentsTotal), prev: n(s.prevPaymentsTotal), sub: 'Invoice and commission receipts' },
+    { title: 'Invoice payments', value: money(s.paymentsTotal), cur: n(s.paymentsTotal), prev: n(s.prevPaymentsTotal), sub: 'Received against invoices' },
+    { title: 'Commission received', value: money(s.commissionPaymentsTotal), cur: n(s.commissionPaymentsTotal), prev: n(s.prevCommissionPaymentsTotal), sub: 'Received against commissions' },
   ]
   const pipelineStats = [
     { title: 'Contract value', value: money(s.contractValue), cur: n(s.contractValue), prev: n(s.prevContractValue), sub: `${n(s.contracts)} contracts` },
@@ -385,8 +385,7 @@ export default function ReportsPage() {
                     (r as { invoiced?: number }).invoiced ??
                     (r as { invoicedTotal?: number }).invoicedTotal,
                 )
-                const commission = n(r.commission ?? (r as { commissionTotal?: number }).commissionTotal)
-                const revenue = (n(r.revenue) || invoiceRevenue + commission) * (currency === 'PKR' ? rate : 1)
+                const revenue = (n(r.revenue) || invoiceRevenue) * (currency === 'PKR' ? rate : 1)
                 return { label: r.label, value: revenue }
               })}
               format={(v) => Math.round(v).toLocaleString()}
@@ -412,7 +411,7 @@ export default function ReportsPage() {
         <div className="period-breakdown-head">
           <div>
             <h2 id="period-breakdown-title">Period breakdown</h2>
-            <p>Month-by-month snapshot of contracts, commission, invoicing, and cash in.</p>
+            <p>Month-by-month snapshot of contracts, commission, invoicing, and invoice payments.</p>
           </div>
         </div>
         {series.length === 0 ? (
@@ -432,7 +431,7 @@ export default function ReportsPage() {
                     (r as { invoicedTotal?: number }).invoicedTotal,
                 )
                 const payments = n(r.payments ?? (r as { paymentsTotal?: number }).paymentsTotal)
-                const revenue = n(r.revenue) || invoiceRevenue + commission
+                const revenue = n(r.revenue) || invoiceRevenue
                 return {
                   key: r.key || r.label,
                   label: r.label,

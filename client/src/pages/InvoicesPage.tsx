@@ -409,7 +409,7 @@ export default function InvoicesPage() {
   const handleDelete = async (inv: Invoice) => {
     if (!(await confirm({
       title: 'Delete invoice?',
-      message: `Delete invoice ${inv.invoiceNumber || ''}? Its payments will be deleted too.`,
+      message: `Delete invoice ${inv.invoiceNumber || ''}? Invoices with payments cannot be deleted. Cancel the invoice instead so the payment history stays.`,
       confirmLabel: 'Yes, Delete',
       tone: 'danger',
     }))) return

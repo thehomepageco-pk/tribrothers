@@ -2700,7 +2700,7 @@ th.checkbox-col input {
 /* —— Mobile / tablet —— */
 @media (max-width: 960px) {
   :root {
-    --top-bar-gap: max(8px, env(safe-area-inset-top, 0px));
+    --top-bar-gap: max(12px, env(safe-area-inset-top, 0px));
     --top-bar-inset: max(10px, env(safe-area-inset-left, 0px));
   }
 
@@ -4254,7 +4254,7 @@ th.checkbox-col input {
 @media (max-width: 960px) {
   :root {
     --control-h: 44px;
-    --top-bar-gap: max(6px, env(safe-area-inset-top, 0px));
+    --top-bar-gap: max(12px, env(safe-area-inset-top, 0px));
     --top-bar-inset: max(8px, env(safe-area-inset-left, 0px));
   }
 

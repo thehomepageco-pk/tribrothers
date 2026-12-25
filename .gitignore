@@ -33,3 +33,6 @@ client/node_modules/.tmp/
 
 # Local extracts / scratch
 .ui-extract/
+
+# Database backups
+backups/

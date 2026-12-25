@@ -8,7 +8,9 @@
     "dev": "node server.js",
     "seed": "node seed.js",
     "create-user": "node createUser.js",
-    "test": "node --test test/smoke.test.js",
+    "test": "node --test test/*.test.js",
+    "backup": "node scripts/backup.js",
+    "restore": "node scripts/restore.js",
     "dev:client": "npm run dev --prefix client",
     "build:client": "npm install --prefix client --include=dev && npm run build --prefix client",
     "build": "npm run build:client"
@@ -21,6 +23,7 @@
     "bcrypt": "^6.0.0",
     "body-parser": "^2.2.0",
     "compression": "^1.8.2",
+    "connect-mongo": "^6.0.0",
     "cors": "^2.8.5",
     "dotenv": "^16.4.7",
     "express": "^5.1.0",

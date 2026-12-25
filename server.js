@@ -70,6 +70,10 @@ const { computeIndentCommissionDetails } = require('./lib/commission-calc');
 const { buildIndentPrintHtml } = require('./lib/indent-print');
 const CURRENCIES = require('./lib/currencies');
 const { requireAuth, requireAdmin, requirePermission, requireAnyPermission, sessionHasPermission, getAdminOverrideStatus, DEFAULT_OVERRIDE_MS } = require('./middleware/auth');
+const { escapeHtml } = require('./lib/escape-html');
+const { withSafeWrite } = require('./lib/safe-write');
+const MongoStore = require('connect-mongo').default;
+const LetterOfCredit = require('./models/LetterOfCredit');
 const tasksNotificationsRouter = require('./routes/tasks-notifications');
 
 const app = express();
@@ -90,8 +94,23 @@ app.param('id', (req, res, next, id) => {
 
 // Security headers
 app.use(helmet({
-  contentSecurityPolicy: false, // SPA needs inline styles/scripts for now
+  contentSecurityPolicy: {
+    directives: {
+      defaultSrc: ["'self'"],
+      scriptSrc: ["'self'"],
+      styleSrc: ["'self'", "'unsafe-inline'"],
+      imgSrc: ["'self'", 'data:', 'blob:'],
+      fontSrc: ["'self'", 'data:'],
+      connectSrc: ["'self'"],
+      objectSrc: ["'none'"],
+      frameAncestors: ["'self'"],
+      baseUri: ["'self'"],
+      formAction: ["'self'"],
+      upgradeInsecureRequests: isProd ? [] : null,
+    },
+  },
   crossOriginEmbedderPolicy: false,
+  hsts: isProd,
   referrerPolicy: { policy: 'strict-origin-when-cross-origin' },
 }));
 
@@ -105,6 +124,7 @@ app.use(compression({
 }));
 
 // Session configuration
+const sessionMongoUri = process.env.MONGO_URI || 'mongodb://127.0.0.1:27017/software';
 app.use(session({
   name: 'trib.sid',
   // Prefer environment secret in production
@@ -112,6 +132,11 @@ app.use(session({
   resave: false,
   saveUninitialized: false,
   rolling: true,
+  store: MongoStore.create({
+    mongoUrl: sessionMongoUri,
+    collectionName: 'sessions',
+    ttl: 12 * 60 * 60,
+  }),
   cookie: {
     secure: isProd,           // only send cookies over HTTPS in production
     httpOnly: true,
@@ -119,6 +144,10 @@ app.use(session({
     maxAge: 12 * 60 * 60 * 1000, // absolute ceiling; inactivity timeout enforced separately
   },
 }));
+
+app.get('/print.js', (_req, res) => {
+  res.type('application/javascript').send('window.addEventListener("load",function(){window.print();});');
+});
 
 // Middleware — allow Vite dev origin + production origin
 const allowedOrigins = (process.env.ALLOWED_ORIGIN || 'http://localhost:3001,http://localhost:5173')
@@ -922,11 +951,11 @@ app.post('/api/products/:id/email-client', canEmail, async (req, res) => {
           subject: `Product Details: ${product.name}`,
           html: `
             <h2>📦 Product Details</h2>
-            <p><strong>Product Name:</strong> ${product.name}</p>
-            <p><strong>Category:</strong> ${productCategoryLabel(product)}</p>
-            <p><strong>Specs:</strong> ${product.specs || "N/A"}</p>
-            <p><strong>Packing:</strong> ${product.packing || "N/A"}</p>
-            <p><strong>HS Code:</strong> ${product.hsCode || "N/A"}</p>
+            <p><strong>Product Name:</strong> ${escapeHtml(product.name)}</p>
+            <p><strong>Category:</strong> ${escapeHtml(productCategoryLabel(product))}</p>
+            <p><strong>Specs:</strong> ${escapeHtml(product.specs || "N/A")}</p>
+            <p><strong>Packing:</strong> ${escapeHtml(product.packing || "N/A")}</p>
+            <p><strong>HS Code:</strong> ${escapeHtml(product.hsCode || "N/A")}</p>
             ${product.importDuty ? `<p><strong>Import Duty:</strong> ${product.importDuty}%</p>` : ''}
             ${product.incomeTax ? `<p><strong>Income Tax:</strong> ${product.incomeTax}%</p>` : ''}
             ${product.salesTax ? `<p><strong>Sales Tax:</strong> ${product.salesTax}%</p>` : ''}
@@ -967,11 +996,11 @@ app.post('/api/products/:id/email-client', canEmail, async (req, res) => {
             subject: `Product Details: ${product.name}`,
             html: `
               <h2>📦 Product Details</h2>
-              <p><strong>Product Name:</strong> ${product.name}</p>
-              <p><strong>Category:</strong> ${productCategoryLabel(product)}</p>
-              <p><strong>Specs:</strong> ${product.specs || "N/A"}</p>
-              <p><strong>Packing:</strong> ${product.packing || "N/A"}</p>
-              <p><strong>HS Code:</strong> ${product.hsCode || "N/A"}</p>
+              <p><strong>Product Name:</strong> ${escapeHtml(product.name)}</p>
+              <p><strong>Category:</strong> ${escapeHtml(productCategoryLabel(product))}</p>
+              <p><strong>Specs:</strong> ${escapeHtml(product.specs || "N/A")}</p>
+              <p><strong>Packing:</strong> ${escapeHtml(product.packing || "N/A")}</p>
+              <p><strong>HS Code:</strong> ${escapeHtml(product.hsCode || "N/A")}</p>
               ${product.importDuty ? `<p><strong>Import Duty:</strong> ${product.importDuty}%</p>` : ''}
               ${product.incomeTax ? `<p><strong>Income Tax:</strong> ${product.incomeTax}%</p>` : ''}
               ${product.salesTax ? `<p><strong>Sales Tax:</strong> ${product.salesTax}%</p>` : ''}
@@ -1038,11 +1067,11 @@ app.post('/api/products/:id/email-supplier', canEmail, async (req, res) => {
           subject: `Product Details: ${product.name}`,
           html: `
             <h2>📦 Product Details</h2>
-            <p><strong>Product Name:</strong> ${product.name}</p>
-            <p><strong>Category:</strong> ${productCategoryLabel(product)}</p>
-            <p><strong>Specs:</strong> ${product.specs || "N/A"}</p>
-            <p><strong>Packing:</strong> ${product.packing || "N/A"}</p>
-            <p><strong>HS Code:</strong> ${product.hsCode || "N/A"}</p>
+            <p><strong>Product Name:</strong> ${escapeHtml(product.name)}</p>
+            <p><strong>Category:</strong> ${escapeHtml(productCategoryLabel(product))}</p>
+            <p><strong>Specs:</strong> ${escapeHtml(product.specs || "N/A")}</p>
+            <p><strong>Packing:</strong> ${escapeHtml(product.packing || "N/A")}</p>
+            <p><strong>HS Code:</strong> ${escapeHtml(product.hsCode || "N/A")}</p>
             ${product.importDuty ? `<p><strong>Import Duty:</strong> ${product.importDuty}%</p>` : ''}
             ${product.incomeTax ? `<p><strong>Income Tax:</strong> ${product.incomeTax}%</p>` : ''}
             ${product.salesTax ? `<p><strong>Sales Tax:</strong> ${product.salesTax}%</p>` : ''}
@@ -1085,11 +1114,11 @@ app.post('/api/products/:id/email-supplier', canEmail, async (req, res) => {
                 subject: `Product Details: ${product.name}`,
                 html: `
                   <h2>📦 Product Details</h2>
-                  <p><strong>Product Name:</strong> ${product.name}</p>
-                  <p><strong>Category:</strong> ${productCategoryLabel(product)}</p>
-                  <p><strong>Specs:</strong> ${product.specs || "N/A"}</p>
-                  <p><strong>Packing:</strong> ${product.packing || "N/A"}</p>
-                  <p><strong>HS Code:</strong> ${product.hsCode || "N/A"}</p>
+                  <p><strong>Product Name:</strong> ${escapeHtml(product.name)}</p>
+                  <p><strong>Category:</strong> ${escapeHtml(productCategoryLabel(product))}</p>
+                  <p><strong>Specs:</strong> ${escapeHtml(product.specs || "N/A")}</p>
+                  <p><strong>Packing:</strong> ${escapeHtml(product.packing || "N/A")}</p>
+                  <p><strong>HS Code:</strong> ${escapeHtml(product.hsCode || "N/A")}</p>
                   ${product.importDuty ? `<p><strong>Import Duty:</strong> ${product.importDuty}%</p>` : ''}
                   ${product.incomeTax ? `<p><strong>Income Tax:</strong> ${product.incomeTax}%</p>` : ''}
                   ${product.salesTax ? `<p><strong>Sales Tax:</strong> ${product.salesTax}%</p>` : ''}
@@ -1162,7 +1191,7 @@ app.post('/api/email-suppliers', canEmail, async (req, res) => {
               from: '"TRI Dashboard" <thehomepageco786@gmail.com>',
               to: r.toEmail,
               subject: `Product Details: ${product.name}`,
-              html: `<h2>📦 Product Details</h2><p><strong>Name:</strong> ${product.name}</p><p><strong>Category:</strong> ${productCategoryLabel(product)}</p><p><strong>Specs:</strong> ${product.specs || 'N/A'}</p><p><strong>Packing:</strong> ${product.packing || 'N/A'}</p><p><strong>HS Code:</strong> ${product.hsCode || 'N/A'}</p><hr/><p>Best Regards,<br>TRI Brothers Dashboard</p>`
+              html: `<h2>📦 Product Details</h2><p><strong>Name:</strong> ${escapeHtml(product.name)}</p><p><strong>Category:</strong> ${escapeHtml(productCategoryLabel(product))}</p><p><strong>Specs:</strong> ${escapeHtml(product.specs || 'N/A')}</p><p><strong>Packing:</strong> ${escapeHtml(product.packing || 'N/A')}</p><p><strong>HS Code:</strong> ${escapeHtml(product.hsCode || 'N/A')}</p><hr/><p>Best Regards,<br>TRI Brothers Dashboard</p>`
             })
           );
         }
@@ -1194,7 +1223,7 @@ app.post('/api/email-suppliers', canEmail, async (req, res) => {
                 from: '"TRI Dashboard" <thehomepageco786@gmail.com>',
                 to: person.email,
                 subject: `Product Details: ${product.name}`,
-                html: `<h2>📦 Product Details</h2><p><strong>Name:</strong> ${product.name}</p><p><strong>Category:</strong> ${productCategoryLabel(product)}</p><p><strong>Specs:</strong> ${product.specs || 'N/A'}</p><p><strong>Packing:</strong> ${product.packing || 'N/A'}</p><p><strong>HS Code:</strong> ${product.hsCode || 'N/A'}</p><hr/><p>Best Regards,<br>TRI Brothers Dashboard</p>`
+                html: `<h2>📦 Product Details</h2><p><strong>Name:</strong> ${escapeHtml(product.name)}</p><p><strong>Category:</strong> ${escapeHtml(productCategoryLabel(product))}</p><p><strong>Specs:</strong> ${escapeHtml(product.specs || 'N/A')}</p><p><strong>Packing:</strong> ${escapeHtml(product.packing || 'N/A')}</p><p><strong>HS Code:</strong> ${escapeHtml(product.hsCode || 'N/A')}</p><hr/><p>Best Regards,<br>TRI Brothers Dashboard</p>`
               })
             );
           }
@@ -1212,8 +1241,15 @@ app.post('/api/email-suppliers', canEmail, async (req, res) => {
 // ✅ Multer setup
 const storage = multer.diskStorage({
   destination: (req, file, cb) => cb(null, 'uploads/'),
-  filename: (req, file, cb) =>
-    cb(null, `${Date.now()}-${file.originalname}`)
+  filename: (req, file, cb) => {
+    const original = path.basename(String(file.originalname || 'file'));
+    const ext = path.extname(original).replace(/[^.a-zA-Z0-9]/g, '').slice(0, 12);
+    const base = original.slice(0, Math.max(0, original.length - path.extname(original).length))
+      .replace(/[^a-zA-Z0-9._-]/g, '_')
+      .replace(/_+/g, '_')
+      .slice(0, 80) || 'file';
+    cb(null, `${Date.now()}-${base}${ext}`);
+  },
 });
 
 // Restrict uploads by size and type
@@ -2465,15 +2501,37 @@ app.get('/api/product-categories', async (req, res) => {
 });
 
 // GET products (master list; linked data via separate endpoints)
+function canReadFullProductCatalog(req) {
+  return sessionHasPermission(req, 'products')
+    || sessionHasPermission(req, 'quotes')
+    || sessionHasPermission(req, 'mail');
+}
+
+function productForLinking(product) {
+  const obj = product && product.toObject ? product.toObject() : { ...product };
+  return {
+    _id: obj._id,
+    name: obj.name,
+    categories: obj.categories || [],
+    category: obj.category || '',
+    packing: obj.packing || '',
+    hsCode: obj.hsCode || '',
+  };
+}
+
 app.get('/api/products', async (req, res) => {
   try {
     const { page, limit, skip } = parsePagination(req.query);
+    const fullCatalog = canReadFullProductCatalog(req);
     const query = Product.find().sort({ name: 1 });
+    if (!fullCatalog) query.select('name categories category packing hsCode');
     if (req.query.page || req.query.limit) {
       const [items, total] = await Promise.all([query.skip(skip).limit(limit), Product.countDocuments()]);
-      return res.json(paginatedResponse(items, total, page, limit));
+      const visible = fullCatalog ? items : items.map(productForLinking);
+      return res.json(paginatedResponse(visible, total, page, limit));
     }
-    res.json(await query);
+    const items = await query;
+    res.json(fullCatalog ? items : items.map(productForLinking));
   } catch (err) {
     console.error('❌ Error fetching products:', err);
     res.status(500).json({ error: err.message });
@@ -2513,7 +2571,7 @@ app.get('/api/products/:id', async (req, res) => {
   try {
     const product = await Product.findById(req.params.id);
     if (!product) return res.status(404).json({ error: 'Product not found' });
-    res.json(product);
+    res.json(canReadFullProductCatalog(req) ? product : productForLinking(product));
   } catch (err) {
     console.error('❌ Error fetching product:', err);
     res.status(500).json({ error: err.message });
@@ -3023,14 +3081,14 @@ app.post('/api/email/send-product-details', canEmail, async (req, res) => {
       : 'N/A';
     const emailBody = `
       <h2>📦 Product Details</h2>
-      <p><strong>Product Name:</strong> ${product.name}</p>
-      <p><strong>Description:</strong> ${product.description || "N/A"}</p>
-      <p><strong>Category:</strong> ${product.categories && product.categories.length ? product.categories.join(', ') : (product.category || "N/A")}</p>
-      <p><strong>Specs:</strong> ${product.specs || "N/A"}</p>
-      <p><strong>Packing:</strong> ${product.packing || "N/A"}</p>
-      <p><strong>HS Code:</strong> ${product.hsCode || "N/A"}</p>
-      <p><strong>Price:</strong> ${priceStr}</p>
-      <p><strong>Taxes:</strong> ${taxStr}</p>
+              <p><strong>Product Name:</strong> ${escapeHtml(product.name)}</p>
+      <p><strong>Description:</strong> ${escapeHtml(product.description || "N/A")}</p>
+      <p><strong>Category:</strong> ${escapeHtml(product.categories && product.categories.length ? product.categories.join(', ') : (product.category || "N/A"))}</p>
+      <p><strong>Specs:</strong> ${escapeHtml(product.specs || "N/A")}</p>
+      <p><strong>Packing:</strong> ${escapeHtml(product.packing || "N/A")}</p>
+      <p><strong>HS Code:</strong> ${escapeHtml(product.hsCode || "N/A")}</p>
+      <p><strong>Price:</strong> ${escapeHtml(priceStr)}</p>
+      <p><strong>Taxes:</strong> ${escapeHtml(taxStr)}</p>
       <hr/>
       <p>Best Regards,<br>TRI Brothers Dashboard</p>
     `;
@@ -3114,12 +3172,12 @@ app.post('/api/quotations', canEdit, async (req, res) => {
     const pct = (v) => (v != null ? `${v}%` : 'N/A');
     const emailBodyNoRef = `
       <h2>📄 Quotation</h2>
-      <p><strong>Product:</strong> ${product.name}</p>
-      <p><strong>HS Code:</strong> ${hsCodeVal || 'N/A'}</p>
-      <p><strong>Final Price:</strong> ${finalPriceNum}</p>
-      <p><strong>Import duty:</strong> ${pct(importDutyVal)} &nbsp; <strong>Income tax:</strong> ${pct(incomeTaxVal)} &nbsp; <strong>Sales tax:</strong> ${pct(salesTaxVal)}</p>
-      ${duties ? `<p><strong>Duties:</strong> ${duties}</p>` : ''}
-      ${notes ? `<p><strong>Notes:</strong> ${String(notes).replace(/</g, '&lt;')}</p>` : ''}
+      <p><strong>Product:</strong> ${escapeHtml(product.name)}</p>
+      <p><strong>HS Code:</strong> ${escapeHtml(hsCodeVal || 'N/A')}</p>
+      <p><strong>Final Price:</strong> ${escapeHtml(finalPriceNum)}</p>
+      <p><strong>Import duty:</strong> ${escapeHtml(pct(importDutyVal))} &nbsp; <strong>Income tax:</strong> ${escapeHtml(pct(incomeTaxVal))} &nbsp; <strong>Sales tax:</strong> ${escapeHtml(pct(salesTaxVal))}</p>
+      ${duties ? `<p><strong>Duties:</strong> ${escapeHtml(duties)}</p>` : ''}
+      ${notes ? `<p><strong>Notes:</strong> ${escapeHtml(notes)}</p>` : ''}
       <hr/>
       <p>Best Regards,<br>TRI Brothers Dashboard</p>
     `;
@@ -4365,8 +4423,31 @@ app.delete('/api/indents/:id', requirePermission('quotes'), canDelete, async (re
   try {
     const deleted = await Indent.findById(req.params.id);
     if (!deleted) return res.status(404).json({ error: 'Indent not found' });
-    await Indent.findByIdAndDelete(req.params.id);
-    await removeIndentCommission(deleted._id);
+    const commission = await Commission.findOne({ indent: deleted._id }).select('_id').lean();
+    const [shipmentCount, lcCount, invoiceCount, commissionPaymentCount] = await Promise.all([
+      Shipment.countDocuments({ indent: deleted._id }),
+      LetterOfCredit.countDocuments({ indent: deleted._id }),
+      Invoice.countDocuments({ indent: deleted._id }),
+      commission ? CommissionPayment.countDocuments({ commission: commission._id }) : 0,
+    ]);
+    if (shipmentCount) {
+      return res.status(409).json({ error: 'Cannot delete an indent that has shipments. Delete the shipments first.' });
+    }
+    if (lcCount) {
+      return res.status(409).json({ error: 'Cannot delete an indent that has a letter of credit. Delete the letter of credit first.' });
+    }
+    if (invoiceCount) {
+      return res.status(409).json({ error: 'Cannot delete an indent that has invoices. Delete or unlink the invoices first.' });
+    }
+    if (commissionPaymentCount) {
+      return res.status(409).json({ error: 'Cannot delete an indent whose commission already has payments.' });
+    }
+    await withSafeWrite(async (session) => {
+      const indentQuery = Indent.findByIdAndDelete(req.params.id);
+      if (session) indentQuery.session(session);
+      await indentQuery;
+      await removeIndentCommission(deleted._id);
+    });
     await logSessionEvent(req, 'DELETE_INDENT', 'Indent', deleted._id, {
       indentNumber: deleted.indentNumber,
     });
@@ -5167,7 +5248,7 @@ async function buildInvoicePrintHtml(invoice, options = {}) {
     ${paymentRows ? `<h3>Payments</h3><table><thead><tr><th>Date</th><th>Method</th><th>Reference</th><th>Amount</th></tr></thead><tbody>${paymentRows}</tbody></table>` : ''}
     ${invoice.notes ? `<p><strong>Notes:</strong> ${invoice.notes}</p>` : ''}
     <div class="footer">${settings.emailSignature || ''}</div>
-    ${options.autoPrint ? '<script>window.onload=function(){window.print()}</script>' : ''}
+    ${options.autoPrint ? '<script src="/print.js"></script>' : ''}
     </body></html>`;
 }
 
@@ -5218,20 +5299,87 @@ app.get('/api/invoices/:id', requirePermission('quotes'), async (req, res) => {
   }
 });
 
+async function resolveInvoiceLinks(body, { requireClient = true } = {}) {
+  const errors = [];
+  const clientId = body.client || body.clientId;
+  if (requireClient || clientId) {
+    if (!clientId) errors.push('Client is required');
+    else if (!isHexObjectId(clientId)) errors.push('Select a valid client');
+    else if (!(await Client.exists({ _id: clientId }))) errors.push('Client not found');
+  }
+
+  const readId = (value) => {
+    if (value === undefined) return undefined;
+    if (value === null || value === '') return null;
+    return value;
+  };
+  const contractId = readId(body.salesContract !== undefined ? body.salesContract : body.salesContractId);
+  const indentId = readId(body.indent !== undefined ? body.indent : body.indentId);
+  const shipmentId = readId(body.shipment !== undefined ? body.shipment : body.shipmentId);
+
+  let contract = null;
+  let indent = null;
+  let shipment = null;
+  if (contractId) {
+    if (!isHexObjectId(contractId)) errors.push('Select a valid sales contract');
+    else {
+      contract = await SalesContract.findById(contractId).select('_id').lean();
+      if (!contract) errors.push('Sales contract not found');
+    }
+  }
+  if (indentId) {
+    if (!isHexObjectId(indentId)) errors.push('Select a valid indent');
+    else {
+      indent = await Indent.findById(indentId).select('salesContract').lean();
+      if (!indent) errors.push('Indent not found');
+    }
+  }
+  if (shipmentId) {
+    if (!isHexObjectId(shipmentId)) errors.push('Select a valid shipment');
+    else {
+      shipment = await Shipment.findById(shipmentId).select('salesContract indent').lean();
+      if (!shipment) errors.push('Shipment not found');
+    }
+  }
+  if (indent && contract && String(indent.salesContract) !== String(contract._id)) {
+    errors.push('Indent does not belong to the selected sales contract');
+  }
+  if (shipment && indent && shipment.indent && String(shipment.indent) !== String(indent._id)) {
+    errors.push('Shipment does not belong to the selected indent');
+  }
+  if (shipment && contract && String(shipment.salesContract) !== String(contract._id)) {
+    errors.push('Shipment does not belong to the selected sales contract');
+  }
+  return { errors, clientId, contractId, indentId, shipmentId };
+}
+
+async function invoiceLineProductError(lines) {
+  const ids = [...new Set((lines || []).map((line) => line.product).filter(Boolean).map(String))];
+  for (const id of ids) {
+    if (!isHexObjectId(id)) return 'Select a valid product on each invoice line';
+  }
+  if (!ids.length) return '';
+  const count = await Product.countDocuments({ _id: { $in: ids } });
+  if (count !== ids.length) return 'One or more invoice products were not found';
+  return '';
+}
+
 app.post('/api/invoices', requirePermission('quotes'), canEdit, async (req, res) => {
   try {
     const body = req.body || {};
-    const client = body.client || body.clientId;
-    if (!client) return res.status(400).json({ error: 'Client is required' });
+    const links = await resolveInvoiceLinks(body);
+    if (links.errors.length) return res.status(400).json({ error: links.errors.join('. ') });
     const lines = parseInvoiceLines(body.lines);
     if (!lines.length) return res.status(400).json({ error: 'At least one invoice line is required' });
+    const productError = await invoiceLineProductError(lines);
+    if (productError) return res.status(400).json({ error: productError });
     const invoiceNumber = String(body.invoiceNumber || '').trim() || await nextInvoiceNumber();
     const doc = await Invoice.create({
       invoiceNumber,
-      client,
-      salesContract: body.salesContract || body.salesContractId || undefined,
-      shipment: body.shipment || body.shipmentId || undefined,
-      indent: body.indent || body.indentId || undefined,
+      client: links.clientId,
+      salesContract: links.contractId || undefined,
+      shipment: links.shipmentId || undefined,
+      indent: links.indentId || undefined,
       invoiceDate: body.invoiceDate ? new Date(body.invoiceDate) : new Date(),
       dueDate: body.dueDate ? new Date(body.dueDate) : undefined,
       currency: String(body.currency || 'USD').trim().toUpperCase(),
@@ -5257,25 +5405,49 @@ app.put('/api/invoices/:id', requirePermission('quotes'), canEdit, async (req, r
     const existing = await Invoice.findById(req.params.id);
     if (!existing) return res.status(404).json({ error: 'Invoice not found' });
     const body = req.body || {};
-    if (body.client || body.clientId) existing.client = body.client || body.clientId;
+    const links = await resolveInvoiceLinks({
+      client: body.client || body.clientId || existing.client,
+      salesContract: body.salesContract !== undefined || body.salesContractId !== undefined
+        ? (body.salesContract || body.salesContractId || '')
+        : existing.salesContract,
+      indent: body.indent !== undefined || body.indentId !== undefined
+        ? (body.indent || body.indentId || '')
+        : existing.indent,
+      shipment: body.shipment !== undefined || body.shipmentId !== undefined
+        ? (body.shipment || body.shipmentId || '')
+        : existing.shipment,
+    });
+    if (links.errors.length) return res.status(400).json({ error: links.errors.join('. ') });
+    if (body.client || body.clientId) existing.client = links.clientId;
     if (body.invoiceNumber !== undefined) existing.invoiceNumber = String(body.invoiceNumber).trim();
     if (body.salesContract !== undefined || body.salesContractId !== undefined) {
-      existing.salesContract = body.salesContract || body.salesContractId || undefined;
+      existing.salesContract = links.contractId || undefined;
     }
     if (body.shipment !== undefined || body.shipmentId !== undefined) {
-      existing.shipment = body.shipment || body.shipmentId || undefined;
+      existing.shipment = links.shipmentId || undefined;
     }
     if (body.indent !== undefined || body.indentId !== undefined) {
-      existing.indent = body.indent || body.indentId || undefined;
+      existing.indent = links.indentId || undefined;
     }
     if (body.invoiceDate !== undefined) existing.invoiceDate = new Date(body.invoiceDate);
     if (body.dueDate !== undefined) existing.dueDate = body.dueDate ? new Date(body.dueDate) : undefined;
-    if (body.currency !== undefined) existing.currency = String(body.currency || 'USD').trim().toUpperCase();
+    if (body.currency !== undefined) {
+      const nextCurrency = String(body.currency || 'USD').trim().toUpperCase();
+      if (nextCurrency !== String(existing.currency || 'USD').toUpperCase()) {
+        const paymentCount = await Payment.countDocuments({ invoice: existing._id });
+        if (paymentCount) {
+          return res.status(400).json({ error: 'Invoice currency cannot change after a payment has been recorded' });
+        }
+      }
+      existing.currency = nextCurrency;
+    }
     if (body.status !== undefined) existing.status = body.status;
     if (body.notes !== undefined) existing.notes = String(body.notes || '').trim();
     if (body.lines !== undefined) {
       const lines = parseInvoiceLines(body.lines);
       if (!lines.length) return res.status(400).json({ error: 'At least one invoice line is required' });
+      const productError = await invoiceLineProductError(lines);
+      if (productError) return res.status(400).json({ error: productError });
       existing.lines = lines;
     }
     await existing.save();
@@ -5293,10 +5465,16 @@ app.put('/api/invoices/:id', requirePermission('quotes'), canEdit, async (req, r
 
 app.delete('/api/invoices/:id', requirePermission('quotes'), canDelete, async (req, res) => {
   try {
-    await Payment.deleteMany({ invoice: req.params.id });
-    const deleted = await Invoice.findByIdAndDelete(req.params.id);
-    if (!deleted) return res.status(404).json({ error: 'Invoice not found' });
-    await logSessionEvent(req, 'DELETE_INVOICE', 'Invoice', deleted._id, { invoiceNumber: deleted.invoiceNumber });
+    const existing = await Invoice.findById(req.params.id);
+    if (!existing) return res.status(404).json({ error: 'Invoice not found' });
+    const paymentCount = await Payment.countDocuments({ invoice: existing._id });
+    if (paymentCount > 0) {
+      return res.status(409).json({
+        error: 'This invoice has payments. Cancel the invoice instead of deleting it, so the payment history stays.',
+      });
+    }
+    await Invoice.findByIdAndDelete(existing._id);
+    await logSessionEvent(req, 'DELETE_INVOICE', 'Invoice', existing._id, { invoiceNumber: existing.invoiceNumber });
     res.json({ message: 'Invoice deleted' });
   } catch (err) {
     res.status(500).json({ error: err.message });
@@ -5310,22 +5488,35 @@ app.post('/api/invoices/:id/payments', requirePermission('quotes'), canEdit, asy
     const body = req.body || {};
     const amount = Number(body.amount);
     if (!(amount > 0)) return res.status(400).json({ error: 'Payment amount must be greater than 0' });
+    const invoiceCurrency = String(invoice.currency || 'USD').trim().toUpperCase();
+    const paymentCurrency = String(body.currency || invoiceCurrency).trim().toUpperCase();
+    if (paymentCurrency !== invoiceCurrency) {
+      return res.status(400).json({ error: 'Payment currency must match the invoice currency' });
+    }
+    if (invoice.status === 'Cancelled') {
+      return res.status(400).json({ error: 'Payments cannot be recorded on a cancelled invoice' });
+    }
     const current = await enrichInvoice(invoice);
     const outstanding = Number(current.balance) || 0;
     if (amount - outstanding > 0.0001) {
       return res.status(400).json({ error: 'Payment amount cannot exceed the outstanding balance' });
     }
-    const payment = await Payment.create({
-      invoice: invoice._id,
-      amount,
-      currency: String(body.currency || invoice.currency || 'USD').trim().toUpperCase(),
-      paymentDate: body.paymentDate ? new Date(body.paymentDate) : new Date(),
-      method: body.method || 'TT',
-      reference: String(body.reference || '').trim(),
-      notes: String(body.notes || '').trim(),
+    const payment = await withSafeWrite(async (session) => {
+      const created = await Payment.create([{
+        invoice: invoice._id,
+        amount,
+        currency: invoiceCurrency,
+        paymentDate: body.paymentDate ? new Date(body.paymentDate) : new Date(),
+        method: body.method || 'TT',
+        reference: String(body.reference || '').trim(),
+        notes: String(body.notes || '').trim(),
+      }], session ? { session } : undefined);
+      if (invoice.status === 'Draft') {
+        invoice.status = 'Sent';
+        await invoice.save(session ? { session } : undefined);
+      }
+      return created[0];
     });
-    if (invoice.status === 'Draft') invoice.status = 'Sent';
-    await invoice.save();
     await logSessionEvent(req, 'RECORD_PAYMENT', 'Payment', payment._id, {
       invoiceNumber: invoice.invoiceNumber,
       amount,
@@ -5597,11 +5788,11 @@ app.post('/api/offers', canEdit, async (req, res) => {
 
     const emailBody = `
       <h2>📄 Offer Request</h2>
-      <p>Dear ${contact.name || supplier.companyName},</p>
+      <p>Dear ${escapeHtml(contact.name || supplier.companyName)},</p>
       <p>We would like to request an offer for the following product:</p>
-      <p><strong>Product:</strong> ${product.name}</p>
-      <p><strong>HS Code:</strong> ${product.hsCode || 'N/A'}</p>
-      ${notes ? `<p><strong>Additional Notes:</strong> ${notes}</p>` : ''}
+      <p><strong>Product:</strong> ${escapeHtml(product.name)}</p>
+      <p><strong>HS Code:</strong> ${escapeHtml(product.hsCode || 'N/A')}</p>
+      ${notes ? `<p><strong>Additional Notes:</strong> ${escapeHtml(notes)}</p>` : ''}
       <hr/>
       <p>Best Regards,<br>TRI Brothers Dashboard</p>
     `;
@@ -5698,7 +5889,7 @@ app.get('/api/dashboard/stats', requirePermission('dashboard'), async (req, res)
       canQuotes ? Indent.countDocuments() : 0,
       canQuotes ? Shipment.countDocuments() : 0,
       canQuotes ? Invoice.countDocuments() : 0,
-      canQuotes ? SalesContract.find().sort({ contractDate: -1 }).limit(20).populate('supplier', 'companyName').lean() : [],
+      canQuotes ? SalesContract.find().sort({ contractDate: -1 }).limit(40).populate('supplier', 'companyName').lean() : [],
       canQuotes ? Offer.find({ $or: [{ receivedPrice: null }, { receivedPrice: { $exists: false } }, { receivedPrice: 0 }] })
         .sort({ createdAt: -1 }).limit(5).populate('product', 'name').populate('supplier', 'companyName').lean() : [],
       canQuotes ? Invoice.find({ status: { $in: ['Sent', 'Partially paid', 'Draft'] } })
@@ -5746,13 +5937,44 @@ app.get('/api/dashboard/stats', requirePermission('dashboard'), async (req, res)
         href: 'invoices.html',
       });
     }
-    for (const c of (contractsWithRemaining || []).slice(0, 5)) {
-      attention.push({
-        title: `Contract ${c.contractNumber}`,
-        meta: `${c.supplier?.companyName || 'Supplier'} — create indent or shipment`,
-        href: `indent.html?contract=${c._id}`,
-      });
+    const attentionContracts = [];
+    if (canQuotes && Array.isArray(contractsWithRemaining) && contractsWithRemaining.length) {
+      const enrichedContracts = await enrichSalesContractsWithBalance(contractsWithRemaining);
+      for (const c of enrichedContracts) {
+        const supplierName = c.supplier?.companyName || contractsWithRemaining.find((row) => String(row._id) === String(c._id))?.supplier?.companyName || 'Supplier';
+        if (Number(c.remainingQuantity) > 0.0001) {
+          attentionContracts.push({
+            title: `Contract ${c.contractNumber}`,
+            meta: `${supplierName} — quantity still available to indent`,
+            href: `indent.html?contract=${c._id}`,
+          });
+          continue;
+        }
+        const contractIndents = await Indent.find({ salesContract: c._id }).lean();
+        let openShipmentMt = 0;
+        for (const indent of contractIndents) {
+          const balance = await computeIndentShipmentBalance(indent);
+          openShipmentMt += Number(balance.remainingQuantityMt) || 0;
+        }
+        const unlinkedShipments = await Shipment.find({
+          salesContract: c._id,
+          $or: [{ indent: null }, { indent: { $exists: false } }],
+        }).select('shippedQuantity shippedQuantityUnit').lean();
+        const unlinkedMt = unlinkedShipments.reduce(
+          (sum, shipment) => sum + shipQtyToMt(shipment.shippedQuantity, shipment.shippedQuantityUnit),
+          0,
+        );
+        openShipmentMt = Math.max(0, openShipmentMt - unlinkedMt);
+        if (openShipmentMt > 0.0001) {
+          attentionContracts.push({
+            title: `Contract ${c.contractNumber}`,
+            meta: `${supplierName} — shipment quantity still open`,
+            href: 'shipments.html',
+          });
+        }
+      }
     }
+    for (const item of attentionContracts.slice(0, 5)) attention.push(item);
 
     const visibleAttention = attention.filter((item) => {
       const href = String(item.href || '');
@@ -5918,7 +6140,7 @@ async function resolveMailSendPayload(body) {
   };
 }
 
-app.post('/api/mail/preview', async (req, res) => {
+app.post('/api/mail/preview', requirePermission('mail'), async (req, res) => {
   try {
     const result = await resolveMailSendPayload(req.body || {});
     if (result.error) return res.status(result.status || 400).json({ error: result.error });
@@ -5984,7 +6206,7 @@ app.post('/api/mail/send-batch', canEmail, async (req, res) => {
   }
 });
 
-app.get('/api/mail/context', async (req, res) => {
+app.get('/api/mail/context', requirePermission('mail'), async (req, res) => {
   try {
     const { productId, recipientType, recipientId } = req.query;
     const settings = await Settings.getGlobal();
@@ -6501,10 +6723,12 @@ app.get('/api/reports/summary', requirePermission('quotes'), async (req, res) =>
     const prevCommissionTotal = sumCommissionsUsd(prevCommissions, usdToPkrRate);
     const invoicedTotal = sumInvoicesUsd(invoices, usdToPkrRate);
     const prevInvoicedTotal = sumInvoicesUsd(prevInvoices, usdToPkrRate);
-    const paymentsTotal = sumPaymentsUsd(payments, usdToPkrRate) + sumPaymentsUsd(commissionPayments, usdToPkrRate);
-    const prevPaymentsTotal = sumPaymentsUsd(prevPayments, usdToPkrRate) + sumPaymentsUsd(prevCommissionPayments, usdToPkrRate);
+    const paymentsTotal = sumPaymentsUsd(payments, usdToPkrRate);
+    const prevPaymentsTotal = sumPaymentsUsd(prevPayments, usdToPkrRate);
+    const commissionPaymentsTotal = sumPaymentsUsd(commissionPayments, usdToPkrRate);
+    const prevCommissionPaymentsTotal = sumPaymentsUsd(prevCommissionPayments, usdToPkrRate);
     const indentQtyMt = indents.reduce((s, i) => s + indentQtyInMt(i), 0);
-    const businessRevenue = invoicedTotal + commissionTotal;
+    const businessRevenue = invoicedTotal;
 
     res.json({
       range: {
@@ -6543,8 +6767,10 @@ app.get('/api/reports/summary', requirePermission('quotes'), async (req, res) =>
         prevInvoicedTotal,
         paymentsTotal,
         prevPaymentsTotal,
+        commissionPaymentsTotal,
+        prevCommissionPaymentsTotal,
         businessRevenue,
-        prevBusinessRevenue: prevInvoicedTotal + prevCommissionTotal,
+        prevBusinessRevenue: prevInvoicedTotal,
       },
       topClients,
       topProducts,
@@ -6574,6 +6800,7 @@ app.get('/api/reports/timeline', requirePermission('quotes'), async (req, res) =
       invoices: 0,
       invoiceRevenue: 0,
       payments: 0,
+      commissionPayments: 0,
       revenue: 0,
       marginSum: 0,
     });
@@ -6639,7 +6866,7 @@ app.get('/api/reports/timeline', requirePermission('quotes'), async (req, res) =
 
     commissionPayments.forEach((p) => {
       const key = timelineBucketKey(p.paymentDate, granularity);
-      if (seriesMap[key]) seriesMap[key].payments += amountInUsd(p.amount, p.currency, usdToPkrRate);
+      if (seriesMap[key]) seriesMap[key].commissionPayments += amountInUsd(p.amount, p.currency, usdToPkrRate);
     });
 
     res.json({
@@ -6647,7 +6874,7 @@ app.get('/api/reports/timeline', requirePermission('quotes'), async (req, res) =
       currency: currencySettings,
       series: buckets.map((b) => {
         const row = seriesMap[b.key] || emptyBucket();
-        const revenue = row.invoiceRevenue + row.commission;
+        const revenue = row.invoiceRevenue;
         return {
           key: b.key,
           label: b.label,
@@ -6662,6 +6889,7 @@ app.get('/api/reports/timeline', requirePermission('quotes'), async (req, res) =
           indents: row.indents,
           invoices: row.invoices,
           payments: row.payments,
+          commissionPayments: row.commissionPayments,
           avgMargin: row.quotations ? row.marginSum / row.quotations : 0,
         };
       }),
@@ -6835,6 +7063,7 @@ app.get('/api/reports/operations', requirePermission('quotes'), async (req, res)
         amountUsd: amountInUsd(p.amount, p.currency, usdToPkrRate),
         currency: p.currency || 'USD',
         method: p.method,
+        kind: 'commission',
       })),
     ].sort((a, b) => new Date(b.paymentDate || 0) - new Date(a.paymentDate || 0));
 
