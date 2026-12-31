@@ -10,6 +10,15 @@ const commissionPaymentSchema = new mongoose.Schema(
     method: { type: String, enum: PAYMENT_METHODS, default: 'TT' },
     reference: { type: String, default: '', trim: true },
     notes: { type: String, default: '', trim: true },
+    /** Bank account the commission was received into, or paid from. */
+    account: { type: String, default: '', trim: true },
+    /** PKR per 1 unit of the commission currency. */
+    fxRate: { type: Number, default: 0, min: 0 },
+    amountPkr: { type: Number, default: 0, min: 0 },
+    taxDeduction: { type: Number, default: 0, min: 0 },
+    document: { type: String, default: null },
+    /** Shared id when one receipt covers several commission records. */
+    groupId: { type: String, default: '', trim: true },
   },
   { timestamps: true }
 );

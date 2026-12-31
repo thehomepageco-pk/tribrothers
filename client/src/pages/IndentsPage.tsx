@@ -7,6 +7,9 @@ import { cachedApi, peekListCache } from '@/lib/listCache'
 import { QuickCreateModal, type QuickCreateType, type QuickCreatedEntity } from '@/components/QuickCreateModal'
 import { RowActionsMenu } from '@/components/RowActionsMenu'
 import { SearchableSelect } from '@/components/SearchableSelect'
+import { Modal } from '@/components/ui/Modal'
+import { Info } from '@/components/ui/Info'
+import { useSelection } from '@/hooks/useSelection'
 import { useAuth } from '@/context/AuthContext'
 import { useConfirm } from '@/context/ConfirmContext'
 import { useToast } from '@/context/ToastContext'
@@ -44,6 +47,7 @@ type ContractOption = {
   _id: string
   supplier?: unknown
   contractNumber?: string
+  contractDate?: string
   originCountry?: string
   contractTerms?: string
   contractTermsCustom?: string
@@ -83,6 +87,8 @@ type Indent = {
   clientNtnNumber?: string
   broker?: unknown
   brokerCommission?: number
+  brokerCommissionRate?: number
+  brokerCommissionBasis?: 'per_ton' | 'percentage' | string
   brokerCommissionCurrency?: string
   notes?: string
   remarks?: string
@@ -113,7 +119,8 @@ type FormState = {
   clientId: string
   clientNtnNumber: string
   brokerId: string
-  brokerCommission: string
+  brokerCommissionBasis: 'per_ton' | 'percentage'
+  brokerCommissionRate: string
   brokerCommissionCurrency: string
   remarks: string
   notes: string
@@ -171,7 +178,8 @@ function blankForm(): FormState {
     clientId: '',
     clientNtnNumber: '',
     brokerId: '',
-    brokerCommission: '',
+    brokerCommissionBasis: 'per_ton',
+    brokerCommissionRate: '',
     brokerCommissionCurrency: 'USD',
     remarks: '',
     notes: '',
@@ -207,7 +215,8 @@ function indentClientOf(ind: Indent): unknown {
 export default function IndentsPage() {
   useEffect(() => { document.title = 'Indent' }, [])
 
-  const { canEdit, canDelete } = useAuth()
+  const { canEdit, canDelete, user } = useAuth()
+  const showMargin = user?.role !== 'staff'
   const { toast } = useToast()
   const { confirm } = useConfirm()
   const navigate = useNavigate()
@@ -232,6 +241,7 @@ export default function IndentsPage() {
   const [lines, setLines] = useState<LineForm[]>([])
   const [saving, setSaving] = useState(false)
   const [quickCreate, setQuickCreate] = useState<QuickCreateType | null>(null)
+  const [detail, setDetail] = useState<Indent | null>(null)
   const paramsHandled = useRef(false)
 
   const loadIndents = useCallback(async () => {
@@ -454,7 +464,12 @@ export default function IndentsPage() {
       clientId: idOf(client),
       clientNtnNumber: ind.clientNtnNumber || legacyNtn,
       brokerId: idOf(ind.broker),
-      brokerCommission: ind.brokerCommission ? String(ind.brokerCommission) : '',
+      brokerCommissionBasis: ind.brokerCommissionBasis === 'percentage' ? 'percentage' : 'per_ton',
+      brokerCommissionRate: ind.brokerCommissionRate
+        ? String(ind.brokerCommissionRate)
+        : ind.brokerCommission
+          ? String(ind.brokerCommission)
+          : '',
       brokerCommissionCurrency: ind.brokerCommissionCurrency || 'USD',
       remarks: ind.remarks || '',
       notes: ind.notes || '',
@@ -608,8 +623,12 @@ export default function IndentsPage() {
         'error',
       )
     }
-    if (form.brokerCommission !== '' && toNum(form.brokerCommission) < 0) {
+    if (form.brokerCommissionRate !== '' && toNum(form.brokerCommissionRate) < 0) {
       return toast('Broker commission cannot be negative.', 'error')
+    }
+    const contractDate = toDateInput(selectedContract?.contractDate)
+    if (form.lastDateOfShipment && contractDate && form.lastDateOfShipment < contractDate) {
+      return toast('Last date of shipment cannot be before the contract date.', 'error')
     }
 
     const mappedLines = lines.map((l) => {
@@ -635,7 +654,8 @@ export default function IndentsPage() {
       clientId: form.clientId,
       clientNtnNumber: form.clientNtnNumber.trim(),
       brokerId: form.brokerId || null,
-      brokerCommission: form.brokerId ? toNum(form.brokerCommission) : 0,
+      brokerCommissionBasis: form.brokerId ? form.brokerCommissionBasis : 'per_ton',
+      brokerCommissionRate: form.brokerId ? toNum(form.brokerCommissionRate) : 0,
       brokerCommissionCurrency: form.brokerCommissionCurrency.trim().toUpperCase() || 'USD',
       notes: form.notes.trim(),
       remarks: form.remarks.trim(),
@@ -657,16 +677,16 @@ export default function IndentsPage() {
       setModalOpen(false)
       setEditing(null)
       await Promise.all([loadIndents(), loadContracts(), loadShipmentLinks()])
-      if (!editing && savedId && !shipmentCountByIndent[savedId]) {
+      if (!editing && savedId) {
         if (
           await confirm({
-            title: 'Create a shipment for this indent?',
-            message: 'Open the shipment form for this indent now?',
-            confirmLabel: 'Yes, Continue',
+            title: 'Print this indent?',
+            message: 'Do you want to print the indent now?',
+            confirmLabel: 'Yes, Print',
             tone: 'primary',
           })
         ) {
-          navigate(`/shipments?indent=${encodeURIComponent(savedId)}&new=1`)
+          printIndent(savedId)
         }
       }
     } catch (err) {
@@ -777,6 +797,30 @@ export default function IndentsPage() {
     const mult = sort.dir === 'asc' ? 1 : -1
     return [...list].sort((a, b) => mult * compareValues(accessor(a), accessor(b)))
   }, [indents, search, contractFilter, supplierFilter, sort.key, sort.dir])
+
+  const selection = useSelection(filtered)
+
+  const deleteSelected = async () => {
+    if (!selection.count) return
+    if (!(await confirm({
+      title: 'Delete indents?',
+      message: `Delete ${selection.count} selected indent(s)? This cannot be undone.`,
+      confirmLabel: 'Yes, Delete',
+      tone: 'danger',
+    }))) return
+    let ok = 0
+    for (const id of selection.selectedIds) {
+      try {
+        await api(`/api/indents/${id}`, { method: 'DELETE' })
+        ok += 1
+      } catch (err) {
+        toast(errMsg(err, 'Delete failed'), 'error')
+      }
+    }
+    if (ok) toast(`Deleted ${ok} indent(s)`, 'success')
+    selection.clear()
+    await Promise.all([loadIndents(), loadContracts(), loadShipmentLinks()])
+  }
 
   return (
     <>
@@ -894,6 +938,7 @@ export default function IndentsPage() {
               <SearchableSelect
                 id="indSalesContract"
                 required
+                disabled={!!editing}
                 placeholder="Select sales contract…"
                 searchPlaceholder="Search contract or supplier…"
                 value={form.salesContractId}
@@ -1139,13 +1184,17 @@ export default function IndentsPage() {
             This indent: {fmtQty(indentQtyMt)} MT — Remaining after save:{' '}
             {remainingAfterSave != null ? fmtQty(remainingAfterSave) : '—'}
           </p>
-          <p className="ind-qty-summary" id="indCommissionSummary">
-            Estimated margin:{' '}
-            {estimatedMargin != null ? formatMoney(estimatedMargin, marginCurrency) : '—'}
-          </p>
-          <p className="form-hint" id="indSupplierCommissionHint" style={{ marginTop: 4 }}>
-            {supplierCommissionHint || 'Commission from supplier: —'}
-          </p>
+          {showMargin ? (
+            <>
+              <p className="ind-qty-summary" id="indCommissionSummary">
+                Estimated margin:{' '}
+                {estimatedMargin != null ? formatMoney(estimatedMargin, marginCurrency) : '—'}
+              </p>
+              <p className="form-hint" id="indSupplierCommissionHint" style={{ marginTop: 4 }}>
+                {supplierCommissionHint || 'Commission from supplier: —'}
+              </p>
+            </>
+          ) : null}
           {/* 4) Broker */}
           <h3 className="product-form-section-title">Broker</h3>
           <div className="ind-form-row">
@@ -1171,16 +1220,30 @@ export default function IndentsPage() {
               </div>
             </div>
             <div>
-              <label htmlFor="indBrokerCommission">Broker commission</label>
+              <label htmlFor="indBrokerBasis">Paid by</label>
+              <select
+                id="indBrokerBasis"
+                disabled={!form.brokerId}
+                value={form.brokerCommissionBasis}
+                onChange={(e) => setField('brokerCommissionBasis', e.target.value === 'percentage' ? 'percentage' : 'per_ton')}
+              >
+                <option value="per_ton">Per ton</option>
+                <option value="percentage">Percentage</option>
+              </select>
+            </div>
+            <div>
+              <label htmlFor="indBrokerCommission">
+                {form.brokerCommissionBasis === 'percentage' ? 'Broker percent' : 'Broker rate / MT'}
+              </label>
               <input
                 type="number"
                 id="indBrokerCommission"
                 min={0}
                 step="any"
                 disabled={!form.brokerId}
-                placeholder={form.brokerId ? 'Amount' : 'Select a broker first'}
-                value={form.brokerCommission}
-                onChange={(e) => setField('brokerCommission', e.target.value)}
+                placeholder={form.brokerId ? (form.brokerCommissionBasis === 'percentage' ? 'Percent' : 'Rate per MT') : 'Select a broker first'}
+                value={form.brokerCommissionRate}
+                onChange={(e) => setField('brokerCommissionRate', e.target.value)}
               />
             </div>
             <div>
@@ -1228,7 +1291,7 @@ export default function IndentsPage() {
                 type="text"
                 id="indPortShip"
                 value={form.portOfShipment}
-                onChange={(e) => setField('portOfShipment', e.target.value)}
+                readOnly
               />
             </div>
             <div>
@@ -1237,7 +1300,7 @@ export default function IndentsPage() {
                 type="text"
                 id="indPortDischarge"
                 value={form.portOfDischarge}
-                onChange={(e) => setField('portOfDischarge', e.target.value)}
+                readOnly
               />
             </div>
           </div>
@@ -1275,10 +1338,44 @@ export default function IndentsPage() {
         />
       ) : null}
 
+      <div className="bulk-actions">
+        <button
+          type="button"
+          className="btn btn-secondary btn-sm"
+          disabled={selection.count !== 1}
+          onClick={() => {
+            const ind = filtered.find((x) => x._id === selection.selectedIds[0])
+            if (ind) setDetail(ind)
+          }}
+        >
+          View
+        </button>
+        <button
+          type="button"
+          className="btn btn-secondary btn-sm"
+          disabled={!canDelete || selection.count === 0}
+          onClick={() => void deleteSelected()}
+        >
+          Delete
+        </button>
+        <div className={`selected-count${selection.count ? ' has-selection' : ''}`}>Selected: {selection.count}</div>
+      </div>
+
       <div className="table-wrap">
         <table>
           <thead>
             <tr>
+              <th className="checkbox-col">
+                <input
+                  type="checkbox"
+                  title="Select all"
+                  checked={selection.allSelected}
+                  ref={(el) => {
+                    if (el) el.indeterminate = selection.someSelected
+                  }}
+                  onChange={() => selection.toggleAll()}
+                />
+              </th>
               <th>Indent #</th>
               <th>Date</th>
               <th>Contract</th>
@@ -1286,7 +1383,7 @@ export default function IndentsPage() {
               <th>Products / Qty</th>
               <th>Indent qty</th>
               <th>Broker</th>
-              <th>Margin</th>
+              {showMargin ? <th>Margin</th> : null}
               <th>Contract remaining</th>
               <th>Actions</th>
             </tr>
@@ -1294,11 +1391,11 @@ export default function IndentsPage() {
           <tbody id="indTableBody">
             {loading ? (
               <tr>
-                <td colSpan={10}>Loading…</td>
+                <td colSpan={showMargin ? 11 : 10}>Loading…</td>
               </tr>
             ) : filtered.length === 0 ? (
               <tr>
-                <td colSpan={10}>{indents.length ? 'No indents match your search.' : 'No indents yet.'}</td>
+                <td colSpan={showMargin ? 11 : 10}>{indents.length ? 'No indents match your search.' : 'No indents yet.'}</td>
               </tr>
             ) : (
               filtered.map((ind) => {
@@ -1311,7 +1408,15 @@ export default function IndentsPage() {
                 const brokerName = ind.broker ? nameOf(ind.broker, ['name', 'companyName']) : ''
                 const shipCount = shipmentCountByIndent[ind._id] || 0
                 return (
-                  <tr key={ind._id} className={highlightId === ind._id ? 'row-highlight' : undefined}>
+                  <tr
+                    key={ind._id}
+                    className={highlightId === ind._id || selection.has(ind._id) ? 'row-highlight' : undefined}
+                    onClick={() => setDetail(ind)}
+                    style={{ cursor: 'pointer' }}
+                  >
+                    <td className="checkbox-col" onClick={(e) => e.stopPropagation()}>
+                      <input type="checkbox" checked={selection.has(ind._id)} onChange={() => selection.toggle(ind._id)} />
+                    </td>
                     <td>{ind.indentNumber || '—'}</td>
                     <td>{formatDate(ind.indentDate)}</td>
                     <td>{nameOf(ind.salesContract, ['contractNumber'])}</td>
@@ -1340,15 +1445,19 @@ export default function IndentsPage() {
                       {hasDisplayName(brokerName) ? brokerName : '—'}
                       {hasDisplayName(brokerName) && toNum(ind.brokerCommission) > 0 ? (
                         <div style={{ color: 'var(--text-muted)', fontSize: 12 }}>
+                          {ind.brokerCommissionBasis === 'percentage'
+                            ? `${toNum(ind.brokerCommissionRate)}% · `
+                            : `${toNum(ind.brokerCommissionRate)} / MT · `}
                           {formatMoney(toNum(ind.brokerCommission), ind.brokerCommissionCurrency || 'USD')}
                         </div>
                       ) : null}
                     </td>
-                    <td>{ind.commissionTotal ? formatMoney(ind.commissionTotal, cur) : '—'}</td>
+                    {showMargin ? <td>{ind.commissionTotal ? formatMoney(ind.commissionTotal, cur) : '—'}</td> : null}
                     <td>{rem != null ? fmtQty(rem) : '—'}</td>
-                    <td className="table-actions-cell">
+                    <td className="table-actions-cell" onClick={(e) => e.stopPropagation()}>
                       <RowActionsMenu
                         items={[
+                          { label: 'View', onClick: () => setDetail(ind) },
                           { label: 'Print', onClick: () => printIndent(ind._id) },
                           {
                             label: shipCount ? 'Open shipment' : 'Create shipment',
@@ -1377,6 +1486,72 @@ export default function IndentsPage() {
           </tbody>
         </table>
       </div>
+
+      {detail ? (
+        <Modal
+          title={`Indent ${detail.indentNumber || ''}`}
+          onClose={() => setDetail(null)}
+          large
+          footer={
+            <>
+              <button type="button" className="action-btn" onClick={() => printIndent(detail._id)}>
+                Print
+              </button>
+              {canEdit ? (
+                <button
+                  type="button"
+                  className="btn"
+                  onClick={() => {
+                    const ind = detail
+                    setDetail(null)
+                    openEdit(ind)
+                  }}
+                >
+                  Edit indent
+                </button>
+              ) : null}
+            </>
+          }
+        >
+          <div className="form-grid">
+            <Info label="Date">{formatDate(detail.indentDate)}</Info>
+            <Info label="Sales contract">{nameOf(detail.salesContract, ['contractNumber'])}</Info>
+            <Info label="Client">{nameOf(indentClientOf(detail), ['companyName'])}</Info>
+            <Info label="NTN">{detail.clientNtnNumber || '—'}</Info>
+            <Info label="Broker">{detail.broker ? nameOf(detail.broker, ['name', 'companyName']) : '—'}</Info>
+            <Info label="Broker commission">
+              {toNum(detail.brokerCommission) > 0
+                ? `${detail.brokerCommissionBasis === 'percentage' ? `${toNum(detail.brokerCommissionRate)}%` : `${toNum(detail.brokerCommissionRate)} / MT`} · ${formatMoney(toNum(detail.brokerCommission), detail.brokerCommissionCurrency || 'USD')}`
+                : '—'}
+            </Info>
+            {showMargin ? (
+              <Info label="Margin">
+                {detail.commissionTotal ? formatMoney(detail.commissionTotal, detail.sellingPriceCurrency || 'USD') : '—'}
+              </Info>
+            ) : null}
+            <Info label="Last date of shipment">{formatDate(detail.lastDateOfShipment)}</Info>
+            <Info label="Last date of negotiation">{formatDate(detail.lastDateOfNegotiation)}</Info>
+            <Info label="Port of shipment">{detail.portOfShipment || '—'}</Info>
+            <Info label="Port of discharge">{detail.portOfDischarge || '—'}</Info>
+            <div className="span-2">
+              <Info label="Products">
+                {(detail.lines || []).map((l, i) => (
+                  <div key={l._id || i}>
+                    {nameOf(l.product, ['name'])}: {fmtQty(l.quantity)} {l.quantityUnit || 'MT'}
+                    {toNum(l.sellingPrice) > 0 ? ` @ ${formatMoney(toNum(l.sellingPrice), l.currency || 'USD')}` : ''}
+                  </div>
+                ))}
+              </Info>
+            </div>
+            <div className="span-2">
+              <Info label="Remarks">{detail.remarks || '—'}</Info>
+            </div>
+            <div className="span-2">
+              <Info label="Notes">{detail.notes || '—'}</Info>
+            </div>
+          </div>
+        </Modal>
+      ) : null}
     </>
   )
 }

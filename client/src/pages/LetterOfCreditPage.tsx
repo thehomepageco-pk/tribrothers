@@ -44,6 +44,7 @@ type LetterOfCredit = {
   notes?: string
   documents?: string[]
   createdAt?: string
+  shipmentLocked?: boolean
 }
 
 type BankAccount = {
@@ -69,6 +70,8 @@ type FromIndentMeta = {
   swiftCode?: string
   accountNumber?: string
   bankAddress?: string
+  lcShipmentDate?: string | null
+  negotiationDate?: string | null
 }
 
 type IndentOption = {
@@ -231,7 +234,6 @@ export default function LetterOfCreditPage() {
   const [indents, setIndents] = useState<IndentOption[]>([])
   const [loading, setLoading] = useState(true)
   const { search, setSearch, highlightId } = useUrlSearch()
-  const [statusFilter, setStatusFilter] = useState('')
   const sort = useSort<SortKey>('createdAt', 'desc')
 
   const [formOpen, setFormOpen] = useState(false)
@@ -297,14 +299,8 @@ export default function LetterOfCreditPage() {
     [indents],
   )
 
-  const statusOptions = useMemo(
-    () => [{ value: '', label: 'All statuses' }, ...STATUSES.map((s) => ({ value: s, label: s }))],
-    [],
-  )
-
   const filtered = useMemo(() => {
     const list = items.filter((lc) => {
-      if (statusFilter && normalizeStatus(lc.status) !== statusFilter) return false
       return includesText(
         [
           lc.lcNumber,
@@ -350,7 +346,7 @@ export default function LetterOfCreditPage() {
     }
     const mult = sort.dir === 'asc' ? 1 : -1
     return [...list].sort((a, b) => mult * compareValues(accessor(a), accessor(b)))
-  }, [items, search, statusFilter, sort.key, sort.dir])
+  }, [items, search, sort.key, sort.dir])
 
   const selection = useSelection(filtered)
   const [bulkDeleting, setBulkDeleting] = useState(false)
@@ -408,6 +404,8 @@ export default function LetterOfCreditPage() {
         return {
           ...f,
           currency: meta.currency ? String(meta.currency).toUpperCase() : f.currency,
+          lcShipmentDate: toDateInput(meta.lcShipmentDate),
+          negotiationDate: toDateInput(meta.negotiationDate),
         }
       }
       return {
@@ -418,12 +416,18 @@ export default function LetterOfCreditPage() {
         swiftCode: meta.swiftCode || '',
         accountNumber: meta.accountNumber || '',
         bankAddress: meta.bankAddress || '',
+        lcShipmentDate: toDateInput(meta.lcShipmentDate),
+        negotiationDate: toDateInput(meta.negotiationDate),
       }
     })
   }, [])
 
   const openEdit = useCallback(
     (lc: LetterOfCredit) => {
+      if (lc.shipmentLocked) {
+        toast('This letter of credit cannot be changed because a shipment has already been made.', 'error')
+        return
+      }
       metaReq.current += 1
       setMetaLoading(false)
       setEditing(lc)
@@ -746,18 +750,6 @@ export default function LetterOfCreditPage() {
             />
           </div>
           <div className="toolbar-group toolbar-compact">
-            <label htmlFor="filterLcStatus">Status</label>
-            <SearchableSelect
-              id="filterLcStatus"
-              aria-label="Filter by status"
-              value={statusFilter}
-              onChange={setStatusFilter}
-              options={statusOptions}
-              placeholder="All statuses"
-              searchPlaceholder="Search statuses…"
-            />
-          </div>
-          <div className="toolbar-group toolbar-compact">
             <label htmlFor="sortLcs">Sort by</label>
             <select
               id="sortLcs"
@@ -777,7 +769,6 @@ export default function LetterOfCreditPage() {
               <option value="openingBank">Opening bank</option>
               <option value="lcShipmentDate">LC shipment date</option>
               <option value="negotiationDate">Negotiation date</option>
-              <option value="status">Status</option>
             </select>
           </div>
         </div>
@@ -842,6 +833,7 @@ export default function LetterOfCreditPage() {
               placeholder="Select indent…"
               searchPlaceholder="Search indents…"
               required
+              disabled={!!editing}
             />
             <small className="form-hint">
               {metaLoading ? 'Loading indent details…' : 'Customer, supplier, bank and currency fill in from the indent.'}
@@ -858,21 +850,6 @@ export default function LetterOfCreditPage() {
               value={form.lcNumber}
               onChange={setText('lcNumber')}
             />
-          </div>
-          <div className="field">
-            <label htmlFor="lcStatus">Status</label>
-            <select
-              id="lcStatus"
-              name="status"
-              value={form.status}
-              onChange={(e) => setForm((f) => ({ ...f, status: e.target.value as LcStatus }))}
-            >
-              {STATUSES.map((s) => (
-                <option key={s} value={s}>
-                  {s}
-                </option>
-              ))}
-            </select>
           </div>
         </div>
 
@@ -1017,8 +994,9 @@ export default function LetterOfCreditPage() {
                 id="lcShipmentDate"
                 name="lcShipmentDate"
                 value={form.lcShipmentDate}
-                onChange={setText('lcShipmentDate')}
+                readOnly
               />
+              <small className="form-hint">Comes from the indent last date of shipment.</small>
             </div>
             <div className="field">
               <label htmlFor="lcNegotiationDate">Negotiation date</label>
@@ -1027,8 +1005,9 @@ export default function LetterOfCreditPage() {
                 id="lcNegotiationDate"
                 name="negotiationDate"
                 value={form.negotiationDate}
-                onChange={setText('negotiationDate')}
+                readOnly
               />
+              <small className="form-hint">Comes from the indent last date of negotiation.</small>
             </div>
             <div className="field span-2">
               <label htmlFor="lcNotes">Notes</label>
@@ -1066,9 +1045,24 @@ export default function LetterOfCreditPage() {
                 multiple
                 onChange={(e) => setNewFiles(Array.from(e.target.files || []))}
               />
-              <small className="form-hint">
-                {newFiles.length ? `${newFiles.length} file(s) selected` : 'Optional — you can add more later.'}
-              </small>
+              {newFiles.length ? (
+                <ul className="pending-files-list">
+                  {newFiles.map((file, index) => (
+                    <li key={`${file.name}-${index}`}>
+                      {file.name}{' '}
+                      <button
+                        type="button"
+                        className="action-btn"
+                        onClick={() => setNewFiles((prev) => prev.filter((_, i) => i !== index))}
+                      >
+                        Remove
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+              ) : (
+                <small className="form-hint">Optional — you can add more later.</small>
+              )}
             </div>
           )}
         </div>
@@ -1125,14 +1119,13 @@ export default function LetterOfCreditPage() {
                 <SortTh k="lcShipmentDate">LC Shipment Date</SortTh>
                 <SortTh k="negotiationDate">Negotiation Date</SortTh>
                 <SortTh k="createdAt">Created</SortTh>
-                <SortTh k="status">Status</SortTh>
                 <th>Actions</th>
               </tr>
             </thead>
             <tbody>
               {filtered.length === 0 ? (
                 <tr className="mobile-empty-row">
-                  <td colSpan={13}>
+                  <td colSpan={12}>
                     {items.length === 0 ? 'No letters of credit yet.' : 'No letters of credit match your filters.'}
                   </td>
                 </tr>
@@ -1145,8 +1138,10 @@ export default function LetterOfCreditPage() {
                       className={
                         highlightId === lc._id || selection.has(lc._id) ? 'is-selected is-highlight' : undefined
                       }
+                      onClick={() => setDetail(lc)}
+                      style={{ cursor: 'pointer' }}
                     >
-                      <td className="checkbox-col">
+                      <td className="checkbox-col" onClick={(e) => e.stopPropagation()}>
                         <input
                           type="checkbox"
                           checked={selection.has(lc._id)}
@@ -1192,15 +1187,12 @@ export default function LetterOfCreditPage() {
                       <td data-label="LC Shipment Date">{formatDate(lc.lcShipmentDate)}</td>
                       <td data-label="Negotiation Date">{formatDate(lc.negotiationDate)}</td>
                       <td data-label="Created">{formatDate(lc.createdAt)}</td>
-                      <td data-label="Status">
-                        <StatusBadge status={lc.status} />
-                      </td>
-                      <td className="table-actions-cell client-actions-cell" data-label="Actions">
+                      <td className="table-actions-cell client-actions-cell" data-label="Actions" onClick={(e) => e.stopPropagation()}>
                         <RowActionsMenu
                           items={[
                             { label: 'View', onClick: () => setDetail(lc) },
-                            { label: 'Edit', onClick: () => openEdit(lc), hidden: !canEdit },
-                            { label: 'Delete', onClick: () => void onDelete(lc), danger: true, hidden: !canDelete },
+                            { label: 'Edit', onClick: () => openEdit(lc), hidden: !canEdit || !!lc.shipmentLocked },
+                            { label: 'Delete', onClick: () => void onDelete(lc), danger: true, hidden: !canDelete || !!lc.shipmentLocked },
                           ]}
                         />
                       </td>
@@ -1319,7 +1311,7 @@ function LcDetail({
       title={`LC ${lc.lcNumber || ''}`.trim()}
       onClose={onClose}
       footer={
-        canEdit ? (
+        canEdit && !lc.shipmentLocked ? (
           <button type="button" className="btn" onClick={() => onEdit(lc)}>
             Edit letter of credit
           </button>
@@ -1328,9 +1320,6 @@ function LcDetail({
     >
       <div className="form-grid" style={{ marginBottom: 18 }}>
         <Info label="LC number">{lc.lcNumber || '—'}</Info>
-        <Info label="Status">
-          <StatusBadge status={lc.status} />
-        </Info>
         <Info label="Indent">
           {ind?._id && ind.indentNumber ? (
             <Link to={`/indents?highlight=${ind._id}`} style={{ color: 'var(--accent)' }}>
@@ -1368,8 +1357,8 @@ function LcDetail({
 
       <DocumentManager
         documents={lc.documents || []}
-        canEdit={canEdit}
-        canDelete={canDelete}
+        canEdit={canEdit && !lc.shipmentLocked}
+        canDelete={canDelete && !lc.shipmentLocked}
         uploading={busy}
         onUpload={(files) => void upload(files)}
         onDelete={(f) => void removeDoc(f)}

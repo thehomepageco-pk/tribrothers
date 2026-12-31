@@ -7,6 +7,9 @@ import { cachedApi, peekListCache } from '@/lib/listCache'
 import { CountryPicker } from '@/components/CountryPicker'
 import { SearchableSelect } from '@/components/SearchableSelect'
 import { RowActionsMenu } from '@/components/RowActionsMenu'
+import { Modal } from '@/components/ui/Modal'
+import { Info } from '@/components/ui/Info'
+import { useSelection } from '@/hooks/useSelection'
 import { useAuth } from '@/context/AuthContext'
 import { useConfirm } from '@/context/ConfirmContext'
 import { useToast } from '@/context/ToastContext'
@@ -184,7 +187,8 @@ function qtyToMt(qty: number, unit: string) {
 export default function SalesContractsPage() {
   useEffect(() => { document.title = 'Sales Contract' }, [])
 
-  const { canEdit, canDelete } = useAuth()
+  const { canEdit, canDelete, user } = useAuth()
+  const showMargin = user?.role !== 'staff'
   const { toast } = useToast()
   const { confirm } = useConfirm()
   const navigate = useNavigate()
@@ -210,6 +214,7 @@ export default function SalesContractsPage() {
   const [contractFile, setContractFile] = useState<File | null>(null)
   const [removeFile, setRemoveFile] = useState(false)
   const [saving, setSaving] = useState(false)
+  const [detail, setDetail] = useState<Contract | null>(null)
   const bankRequest = useRef(0)
   const paramsHandled = useRef(false)
 
@@ -635,6 +640,30 @@ export default function SalesContractsPage() {
     return [...list].sort((a, b) => mult * compareValues(accessor(a), accessor(b)))
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [contracts, search, products, supplierFilter, originFilter, shipmentTypeFilter, termsFilter, sort.key, sort.dir])
+
+  const selection = useSelection(filtered)
+
+  const deleteSelected = async () => {
+    if (!selection.count) return
+    if (!(await confirm({
+      title: 'Delete sales contracts?',
+      message: `Delete ${selection.count} selected contract(s)? This cannot be undone.`,
+      confirmLabel: 'Yes, Delete',
+      tone: 'danger',
+    }))) return
+    let ok = 0
+    for (const id of selection.selectedIds) {
+      try {
+        await api(`/api/sales-contracts/${id}`, { method: 'DELETE' })
+        ok += 1
+      } catch (err) {
+        toast(errMsg(err, 'Delete failed'), 'error')
+      }
+    }
+    if (ok) toast(`Deleted ${ok} contract(s)`, 'success')
+    selection.clear()
+    await loadContracts()
+  }
 
   const currencyOptions = currencies.some((c) => c.code === form.priceCurrency)
     ? currencies
@@ -1080,6 +1109,7 @@ export default function SalesContractsPage() {
           </div>
 
           <div className="sc-form-row sc-two-col">
+            {showMargin ? (
             <div>
               <label htmlFor="scSupplierCommission">Commission from supplier / MT</label>
               <input
@@ -1101,6 +1131,7 @@ export default function SalesContractsPage() {
                   : '—'}
               </p>
             </div>
+            ) : null}
             <div>
               <label htmlFor="scSpecialInstructions">Special instructions</label>
               <textarea
@@ -1191,6 +1222,14 @@ export default function SalesContractsPage() {
               onChange={(e) => setContractFile(e.target.files?.[0] || null)}
             />
             <p className="form-hint">Upload the signed sales contract file (PDF, Word, Excel, or image).</p>
+            {contractFile ? (
+              <p className="form-hint">
+                Selected: {contractFile.name}{' '}
+                <button type="button" className="action-btn" onClick={() => setContractFile(null)}>
+                  Remove
+                </button>
+              </p>
+            ) : null}
             {editing?.contractFile ? (
               <p className="sc-spec-hint" id="scContractFileCurrent">
                 Current file:{' '}
@@ -1224,10 +1263,44 @@ export default function SalesContractsPage() {
         </form>
       </div>
 
+      <div className="bulk-actions">
+        <button
+          type="button"
+          className="btn btn-secondary btn-sm"
+          disabled={selection.count !== 1}
+          onClick={() => {
+            const c = filtered.find((x) => x._id === selection.selectedIds[0])
+            if (c) setDetail(c)
+          }}
+        >
+          View
+        </button>
+        <button
+          type="button"
+          className="btn btn-secondary btn-sm"
+          disabled={!canDelete || selection.count === 0}
+          onClick={() => void deleteSelected()}
+        >
+          Delete
+        </button>
+        <div className={`selected-count${selection.count ? ' has-selection' : ''}`}>Selected: {selection.count}</div>
+      </div>
+
       <div className="table-wrap">
         <table>
           <thead>
             <tr>
+              <th className="checkbox-col">
+                <input
+                  type="checkbox"
+                  title="Select all"
+                  checked={selection.allSelected}
+                  ref={(el) => {
+                    if (el) el.indeterminate = selection.someSelected
+                  }}
+                  onChange={() => selection.toggleAll()}
+                />
+              </th>
               <th>Contract #</th>
               <th>Date</th>
               <th>Supplier</th>
@@ -1244,13 +1317,13 @@ export default function SalesContractsPage() {
           <tbody id="scTableBody">
             {loading ? (
               <tr>
-                <td colSpan={11} style={{ textAlign: 'center', color: 'var(--text-secondary)', padding: 16 }}>
+                <td colSpan={12} style={{ textAlign: 'center', color: 'var(--text-secondary)', padding: 16 }}>
                   Loading…
                 </td>
               </tr>
             ) : filtered.length === 0 ? (
               <tr>
-                <td colSpan={11} style={{ textAlign: 'center', color: 'var(--text-secondary)', padding: 16 }}>
+                <td colSpan={12} style={{ textAlign: 'center', color: 'var(--text-secondary)', padding: 16 }}>
                   {contracts.length ? 'No contracts match your search.' : 'No sales contracts yet.'}
                 </td>
               </tr>
@@ -1260,7 +1333,15 @@ export default function SalesContractsPage() {
                 const cls = contractLines(c)
                 const total = cls.reduce((s, l) => s + toNum(l.quantity) * toNum(l.price), 0)
                 return (
-                  <tr key={c._id} className={highlightId === c._id ? 'row-highlight' : undefined}>
+                  <tr
+                    key={c._id}
+                    className={highlightId === c._id || selection.has(c._id) ? 'row-highlight' : undefined}
+                    onClick={() => setDetail(c)}
+                    style={{ cursor: 'pointer' }}
+                  >
+                    <td className="checkbox-col" onClick={(e) => e.stopPropagation()}>
+                      <input type="checkbox" checked={selection.has(c._id)} onChange={() => selection.toggle(c._id)} />
+                    </td>
                     <td className="cell-nowrap">{c.contractNumber || '—'}</td>
                     <td className="cell-nowrap">{formatDate(c.contractDate)}</td>
                     <td>{supplierName(c)}</td>
@@ -1291,9 +1372,10 @@ export default function SalesContractsPage() {
                     <td className="cell-nowrap">{c.shipmentType || '—'}</td>
                     <td className="cell-nowrap">{formatTerms(c)}</td>
                     <td className="cell-nowrap">{formatPayment(c)}</td>
-                    <td className="table-actions-cell cell-actions">
+                    <td className="table-actions-cell cell-actions" onClick={(e) => e.stopPropagation()}>
                       <RowActionsMenu
                         items={[
+                          { label: 'View', onClick: () => setDetail(c) },
                           {
                             label: 'Contract file',
                             hidden: !c.contractFile,
@@ -1325,6 +1407,66 @@ export default function SalesContractsPage() {
           </tbody>
         </table>
       </div>
+
+      {detail ? (
+        <Modal
+          title={`Sales contract ${detail.contractNumber || ''}`}
+          onClose={() => setDetail(null)}
+          large
+          footer={
+            canEdit ? (
+              <button
+                type="button"
+                className="btn"
+                onClick={() => {
+                  const c = detail
+                  setDetail(null)
+                  openEdit(c)
+                }}
+              >
+                Edit contract
+              </button>
+            ) : undefined
+          }
+        >
+          <div className="form-grid">
+            <Info label="Date">{formatDate(detail.contractDate)}</Info>
+            <Info label="Supplier">{supplierName(detail)}</Info>
+            <Info label="Origin">{detail.originCountry || '—'}</Info>
+            <Info label="Shipment">{detail.shipmentType || '—'}</Info>
+            <Info label="Terms">{formatTerms(detail)}</Info>
+            <Info label="Payment">{formatPayment(detail)}</Info>
+            <Info label="Port of shipment">{detail.portOfShipment || '—'}</Info>
+            <Info label="Port of discharge">{detail.portOfDischarge || '—'}</Info>
+            {showMargin ? (
+              <Info label="Supplier commission / MT">
+                {toNum(detail.supplierCommissionPerMt) > 0
+                  ? formatMoney(toNum(detail.supplierCommissionPerMt), detail.supplierCommissionCurrency || detail.priceCurrency || 'USD')
+                  : '—'}
+              </Info>
+            ) : null}
+            <div className="span-2">
+              <Info label="Products">
+                {contractLines(detail).map((l, i) => (
+                  <div key={l._id || i}>
+                    {productName(l)}: {fmtQty(l.quantity)} {l.quantityUnit || 'MT'} @ {formatMoney(l.price, detail.priceCurrency || 'USD')}
+                  </div>
+                ))}
+              </Info>
+            </div>
+            <div className="span-2">
+              <Info label="Special instructions">{detail.specialInstructions || '—'}</Info>
+            </div>
+            {detail.contractFile ? (
+              <Info label="Contract file">
+                <a href={uploadUrl(detail.contractFile)} target="_blank" rel="noreferrer">
+                  Open file
+                </a>
+              </Info>
+            ) : null}
+          </div>
+        </Modal>
+      ) : null}
     </>
   )
 }

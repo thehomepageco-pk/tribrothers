@@ -9,6 +9,9 @@ import { useAuth } from '@/context/AuthContext'
 import { useConfirm } from '@/context/ConfirmContext'
 import { useToast } from '@/context/ToastContext'
 import { SearchableSelect } from '@/components/SearchableSelect'
+import { Modal } from '@/components/ui/Modal'
+import { Info } from '@/components/ui/Info'
+import { useSelection } from '@/hooks/useSelection'
 import { compareValues } from '@/lib/entity'
 import { formatDate, hasDisplayName, idOf, nameOf, toDateInput } from '@/lib/utils'
 import {
@@ -48,6 +51,7 @@ type IndentOption = {
     portOfDischarge?: string
     supplier?: unknown
   } | string
+  client?: unknown
   lines?: IndentLineOption[]
 }
 
@@ -361,7 +365,10 @@ export default function ShipmentsPage() {
   const [lotCount, setLotCount] = useState(1)
   const [blFile, setBlFile] = useState<File | null>(null)
   const [docsFile, setDocsFile] = useState<File | null>(null)
+  const [removeBl, setRemoveBl] = useState(false)
+  const [removeDocs, setRemoveDocs] = useState(false)
   const [saving, setSaving] = useState(false)
+  const [detail, setDetail] = useState<Shipment | null>(null)
   const paramsHandled = useRef(false)
 
   const loadShipments = useCallback(async () => {
@@ -503,6 +510,8 @@ export default function ShipmentsPage() {
       setLotCount(Math.max(1, loadedLots.length))
       setBlFile(null)
       setDocsFile(null)
+      setRemoveBl(false)
+      setRemoveDocs(false)
       setModalOpen(true)
     },
     [indentById],
@@ -524,6 +533,8 @@ export default function ShipmentsPage() {
       setLotCount(1)
       setBlFile(null)
       setDocsFile(null)
+      setRemoveBl(false)
+      setRemoveDocs(false)
       setModalOpen(true)
     },
     [applyIndent, indentById, lcsForIndent, nextNumber],
@@ -643,9 +654,7 @@ export default function ShipmentsPage() {
     e.preventDefault()
     if (saving) return
     if (!form.indentId) return toast('Select an indent.', 'error')
-    if (!form.shipmentNumber.trim()) return toast('Enter a shipment number.', 'error')
-    if (!form.status) return toast('Select a status.', 'error')
-    if (!lotsToSave.length) return toast('Add shipment details on at least one lot.', 'error')
+    if (!lotsToSave.length) return toast('Add the shipment details.', 'error')
 
     if (hasLineBalances && indentBalance) {
       if (!(enteredMt > EPS)) return toast('Enter the quantity for this shipment.', 'error')
@@ -752,8 +761,6 @@ export default function ShipmentsPage() {
     fd.append('indentId', form.indentId)
     if (salesContractId) fd.append('salesContractId', salesContractId)
     fd.append('letterOfCreditId', form.letterOfCreditId || '')
-    fd.append('shipmentNumber', form.shipmentNumber.trim())
-    fd.append('status', form.status)
     fd.append('shipmentType', form.shipmentType)
     fd.append('portOfLoading', form.portOfLoading.trim())
     fd.append('portOfDischarge', form.portOfDischarge.trim())
@@ -765,10 +772,10 @@ export default function ShipmentsPage() {
     fd.append('lines', JSON.stringify(aggregatedLines))
 
     if (editing) {
-      fd.append('keepBlFile', blFile ? 'false' : editing.blFile ? 'true' : 'false')
+      fd.append('keepBlFile', blFile || removeBl ? 'false' : editing.blFile ? 'true' : 'false')
       fd.append(
         'keepShippingDocsFile',
-        docsFile ? 'false' : editing.shippingDocsFile || editing.packingListFile ? 'true' : 'false',
+        docsFile || removeDocs ? 'false' : editing.shippingDocsFile || editing.packingListFile ? 'true' : 'false',
       )
     }
     if (blFile) fd.append('blFile', blFile)
@@ -786,19 +793,6 @@ export default function ShipmentsPage() {
       setModalOpen(false)
       setEditing(null)
       await loadShipments()
-
-      if (
-        wasCreate &&
-        savedId &&
-        (await confirm({
-          title: 'Create an invoice?',
-          message: 'Create an invoice for this shipment?',
-          confirmLabel: 'Yes, Continue',
-          tone: 'primary',
-        }))
-      ) {
-        navigate(`/invoices?shipment=${encodeURIComponent(savedId)}&new=1`)
-      }
     } catch (err) {
       if (err instanceof ApiError && err.status === 409) {
         const existingId =
@@ -842,13 +836,13 @@ export default function ShipmentsPage() {
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase()
     const list = shipments.filter((s) => {
-      if (statusFilter && (s.status || 'Draft') !== statusFilter) return false
       if (typeFilter && (s.shipmentType || '') !== typeFilter) return false
       if (!q) return true
       const hay = [
-        s.shipmentNumber,
         nameOf(s.indent, ['indentNumber']),
         nameOf(s.salesContract, ['contractNumber']),
+        nameOf((s.indent as IndentOption | undefined)?.client, ['companyName']),
+        nameOf((s.salesContract as { supplier?: unknown } | undefined)?.supplier, ['companyName']),
         lcNumberOf(s),
         s.vesselName,
         s.blNumber,
@@ -879,6 +873,30 @@ export default function ShipmentsPage() {
     return [...list].sort((a, b) => mult * compareValues(accessor(a), accessor(b)))
   }, [shipments, search, statusFilter, typeFilter, sort.key, sort.dir])
 
+  const selection = useSelection(filtered)
+
+  const deleteSelected = async () => {
+    if (!selection.count) return
+    if (!(await confirm({
+      title: 'Delete shipments?',
+      message: `Delete ${selection.count} selected shipment(s)? This cannot be undone.`,
+      confirmLabel: 'Yes, Delete',
+      tone: 'danger',
+    }))) return
+    let ok = 0
+    for (const id of selection.selectedIds) {
+      try {
+        await api(`/api/shipments/${id}`, { method: 'DELETE' })
+        ok += 1
+      } catch (err) {
+        toast(errMsg(err, 'Delete failed'), 'error')
+      }
+    }
+    if (ok) toast(`Deleted ${ok} shipment(s)`, 'success')
+    selection.clear()
+    await loadShipments()
+  }
+
   const editingDocs = editing ? editing.shippingDocsFile || editing.packingListFile : null
 
   return (
@@ -890,23 +908,6 @@ export default function ShipmentsPage() {
         </div>
       </header>
 
-      <div className="pipeline">
-        <span className="pipeline-label">Status</span>
-        {STATUSES.map((st, i) => (
-          <span key={st} style={{ display: 'contents' }}>
-            {i > 0 && <span className="pipeline-arrow">→</span>}
-            <button
-              type="button"
-              className="pipeline-step"
-              style={statusFilter === st ? { background: 'var(--accent)', color: '#fff' } : undefined}
-              onClick={() => setStatusFilter(statusFilter === st ? '' : st)}
-            >
-              {st} ({shipments.filter((s) => (s.status || 'Draft') === st).length})
-            </button>
-          </span>
-        ))}
-      </div>
-
       <div className="products-toolbar list-toolbar">
         <div className="toolbar-row">
           <div className="toolbar-group toolbar-search">
@@ -914,7 +915,7 @@ export default function ShipmentsPage() {
             <input
               id="shipSearchInput"
               type="search"
-              placeholder="Shipment #, indent, contract, vessel, B/L…"
+              placeholder="Indent, customer, product, shipper, vessel, B/L…"
               value={search}
               onChange={(e) => setSearch(e.target.value)}
             />
@@ -948,8 +949,6 @@ export default function ShipmentsPage() {
               <option value="shipmentDate-asc">Date oldest</option>
               <option value="eta-asc">ETA soonest</option>
               <option value="eta-desc">ETA latest</option>
-              <option value="shipmentNumber-asc">Shipment # A–Z</option>
-              <option value="status-asc">Status</option>
             </select>
           </div>
           {statusFilter ? (
@@ -1042,30 +1041,6 @@ export default function ShipmentsPage() {
 
           <div className="sh-form-row">
             <div>
-              <label htmlFor="sh-number">Shipment number *</label>
-              <input
-                id="sh-number"
-                value={form.shipmentNumber}
-                onChange={(e) => setField('shipmentNumber', e.target.value)}
-                required
-              />
-            </div>
-            <div>
-              <label htmlFor="sh-status">Status *</label>
-              <select
-                id="sh-status"
-                value={form.status}
-                onChange={(e) => setField('status', e.target.value)}
-                required
-              >
-                {STATUSES.map((st) => (
-                  <option key={st} value={st}>
-                    {st}
-                  </option>
-                ))}
-              </select>
-            </div>
-            <div>
               <label htmlFor="sh-type">Shipment type</label>
               <select
                 id="sh-type"
@@ -1088,7 +1063,7 @@ export default function ShipmentsPage() {
               <input
                 id="sh-pol"
                 value={form.portOfLoading}
-                onChange={(e) => setField('portOfLoading', e.target.value)}
+                readOnly
               />
             </div>
             <div>
@@ -1096,7 +1071,7 @@ export default function ShipmentsPage() {
               <input
                 id="sh-pod"
                 value={form.portOfDischarge}
-                onChange={(e) => setField('portOfDischarge', e.target.value)}
+                readOnly
               />
             </div>
             <div>
@@ -1116,28 +1091,56 @@ export default function ShipmentsPage() {
             <div>
               <label htmlFor="sh-blfile">Bill of lading file</label>
               <input id="sh-blfile" type="file" onChange={(e) => setBlFile(e.target.files?.[0] || null)} />
-              {editing?.blFile ? (
+              {blFile ? (
+                <small className="form-hint">
+                  Selected: {blFile.name}{' '}
+                  <button type="button" className="action-btn" onClick={() => setBlFile(null)}>
+                    Remove
+                  </button>
+                </small>
+              ) : null}
+              {editing?.blFile && !removeBl ? (
                 <small style={{ color: 'var(--text-muted)' }}>
                   Current:{' '}
                   <a href={uploadUrl(editing.blFile)} target="_blank" rel="noopener noreferrer">
                     {editing.blFile}
                   </a>
-                  {blFile ? ' (will be replaced)' : ''}
+                  {blFile ? ' (will be replaced)' : ''}{' '}
+                  {!blFile ? (
+                    <button type="button" className="action-btn" onClick={() => setRemoveBl(true)}>
+                      Remove
+                    </button>
+                  ) : null}
                 </small>
               ) : null}
+              {removeBl ? <small className="form-hint">Bill of lading file will be removed on save.</small> : null}
             </div>
             <div>
               <label htmlFor="sh-docsfile">Shipping documents file</label>
               <input id="sh-docsfile" type="file" onChange={(e) => setDocsFile(e.target.files?.[0] || null)} />
-              {editingDocs ? (
+              {docsFile ? (
+                <small className="form-hint">
+                  Selected: {docsFile.name}{' '}
+                  <button type="button" className="action-btn" onClick={() => setDocsFile(null)}>
+                    Remove
+                  </button>
+                </small>
+              ) : null}
+              {editingDocs && !removeDocs ? (
                 <small style={{ color: 'var(--text-muted)' }}>
                   Current:{' '}
                   <a href={uploadUrl(editingDocs)} target="_blank" rel="noopener noreferrer">
                     {editingDocs}
                   </a>
-                  {docsFile ? ' (will be replaced)' : ''}
+                  {docsFile ? ' (will be replaced)' : ''}{' '}
+                  {!docsFile ? (
+                    <button type="button" className="action-btn" onClick={() => setRemoveDocs(true)}>
+                      Remove
+                    </button>
+                  ) : null}
                 </small>
               ) : null}
+              {removeDocs ? <small className="form-hint">Shipping documents file will be removed on save.</small> : null}
             </div>
             <div>
               <label htmlFor="sh-notes">Notes (optional)</label>
@@ -1272,7 +1275,7 @@ export default function ShipmentsPage() {
               </div>
               <p className="form-hint" style={{ marginBottom: lotsAllowed ? 8 : 0 }}>
                 {lotCount > 1
-                  ? `Lot 1: ${fmtQty(enteredMt)} MT · all lots: ${fmtQty(thisShipmentMt)} MT`
+                  ? `First lot: ${fmtQty(enteredMt)} MT · all lots: ${fmtQty(thisShipmentMt)} MT`
                   : `This shipment: ${fmtQty(enteredMt)} MT`}
                 {enteredMt > EPS && Math.abs(enteredMt - indentBalance.totalMt) <= EPS
                   ? ' — same as the indent, so this shipment stays one lot.'
@@ -1292,7 +1295,7 @@ export default function ShipmentsPage() {
                       onChange={(e) => applyLotCount(Number(e.target.value), shipQty)}
                     />
                     <p className="form-hint" style={{ marginBottom: 0 }}>
-                      Lot 1 uses the quantity entered above. Each extra lot gets the same shipment fields.
+                      The first lot uses the quantity entered above. Each extra lot gets the same shipment fields.
                     </p>
                   </div>
                 </div>
@@ -1311,7 +1314,7 @@ export default function ShipmentsPage() {
             <div key={lot.key} className="panel" style={{ marginBottom: 12 }}>
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
                 <div className="panel-title" style={{ margin: 0 }}>
-                  Lot {index + 1}
+                  {lotCount > 1 ? `Lot ${index + 1}` : 'Shipment details'}
                 </div>
                 {null}
               </div>
@@ -1443,6 +1446,29 @@ export default function ShipmentsPage() {
         </form>
       </div>
 
+      <div className="bulk-actions">
+        <button
+          type="button"
+          className="btn btn-secondary btn-sm"
+          disabled={selection.count !== 1}
+          onClick={() => {
+            const s = filtered.find((x) => x._id === selection.selectedIds[0])
+            if (s) setDetail(s)
+          }}
+        >
+          View
+        </button>
+        <button
+          type="button"
+          className="btn btn-secondary btn-sm"
+          disabled={!canDelete || selection.count === 0}
+          onClick={() => void deleteSelected()}
+        >
+          Delete
+        </button>
+        <div className={`selected-count${selection.count ? ' has-selection' : ''}`}>Selected: {selection.count}</div>
+      </div>
+
       {loading ? (
         <div className="loading-block">Loading shipments…</div>
       ) : (
@@ -1450,10 +1476,22 @@ export default function ShipmentsPage() {
           <table>
             <thead>
               <tr>
-                <th>Shipment #</th>
+                <th className="checkbox-col">
+                  <input
+                    type="checkbox"
+                    title="Select all"
+                    checked={selection.allSelected}
+                    ref={(el) => {
+                      if (el) el.indeterminate = selection.someSelected
+                    }}
+                    onChange={() => selection.toggleAll()}
+                  />
+                </th>
                 <th>Indent</th>
+                <th>Customer</th>
+                <th>Product</th>
+                <th>Shipper</th>
                 <th>LC</th>
-                <th>Status</th>
                 <th>Vessel</th>
                 <th>B/L</th>
                 <th>Shipment date</th>
@@ -1466,7 +1504,7 @@ export default function ShipmentsPage() {
             <tbody>
               {filtered.length === 0 ? (
                 <tr>
-                  <td colSpan={11}>
+                  <td colSpan={13}>
                     <div className="empty-state">
                       {shipments.length ? 'No shipments match your filters.' : 'No shipments yet.'}
                     </div>
@@ -1488,24 +1526,47 @@ export default function ShipmentsPage() {
                     (s.lots || []).map((lot) => lot.containerNumbers || ''),
                     s.containerNumbers || '',
                   )
+                  const indent = s.indent && typeof s.indent === 'object' ? (s.indent as IndentOption) : null
+                  const customer = nameOf(indent?.client, ['companyName']) || nameOf(s.lines?.[0]?.client, ['companyName'])
+                  const products = [
+                    ...new Set(
+                      [
+                        ...(s.lines || []).map((line) => nameOf(line.product, ['name'])),
+                        ...(indent?.lines || []).map((line) => nameOf(line.product, ['name'])),
+                      ].filter((name) => name && name !== '—'),
+                    ),
+                  ].join(', ')
+                  const shipper = nameOf(
+                    s.salesContract && typeof s.salesContract === 'object'
+                      ? (s.salesContract as { supplier?: unknown }).supplier
+                      : null,
+                    ['companyName'],
+                  )
                   return (
-                    <tr key={s._id} className={highlightId === s._id ? 'row-highlight' : undefined}>
+                    <tr
+                      key={s._id}
+                      className={highlightId === s._id || selection.has(s._id) ? 'row-highlight' : undefined}
+                      onClick={() => setDetail(s)}
+                      style={{ cursor: 'pointer' }}
+                    >
+                      <td className="checkbox-col" onClick={(e) => e.stopPropagation()}>
+                        <input type="checkbox" checked={selection.has(s._id)} onChange={() => selection.toggle(s._id)} />
+                      </td>
                       <td>
-                        <strong>{s.shipmentNumber || '—'}</strong>
+                        <strong>{nameOf(s.indent, ['indentNumber']) || '—'}</strong>
                         <div style={{ color: 'var(--text-muted)', fontSize: 12 }}>
                           {nameOf(s.salesContract, ['contractNumber'])}
                         </div>
-                        {lotCount > 0 ? (
+                        {lotCount > 1 ? (
                           <div style={{ color: 'var(--text-muted)', fontSize: 12 }}>
-                            {lotCount} lot{lotCount === 1 ? '' : 's'}
+                            {lotCount} lots
                           </div>
                         ) : null}
                       </td>
-                      <td>{nameOf(s.indent, ['indentNumber'])}</td>
+                      <td>{customer || '—'}</td>
+                      <td>{products || '—'}</td>
+                      <td>{shipper || '—'}</td>
                       <td>{lcNumberOf(s) || '—'}</td>
-                      <td>
-                        <span className={badgeClassForStatus(s.status)}>{s.status || 'Draft'}</span>
-                      </td>
                       <td>{vessel || '—'}</td>
                       <td>
                         {bl || '—'}
@@ -1521,9 +1582,10 @@ export default function ShipmentsPage() {
                           ? `${fmtQty(s.shippedQuantity)} ${s.shippedQuantityUnit || 'MT'}`
                           : '—'}
                       </td>
-                      <td className="table-actions-cell">
+                      <td className="table-actions-cell" onClick={(e) => e.stopPropagation()}>
                         <RowActionsMenu
                           items={[
+                            { label: 'View', onClick: () => setDetail(s) },
                             {
                               label: 'B/L',
                               hidden: !s.blFile,
@@ -1562,6 +1624,57 @@ export default function ShipmentsPage() {
           </table>
         </div>
       )}
+
+      {detail ? (
+        <Modal title="Shipment details" onClose={() => setDetail(null)} large>
+          <div className="form-grid">
+            <Info label="Indent">{nameOf(detail.indent, ['indentNumber'])}</Info>
+            <Info label="Sales contract">{nameOf(detail.salesContract, ['contractNumber'])}</Info>
+            <Info label="Customer">
+              {nameOf(
+                detail.indent && typeof detail.indent === 'object' ? (detail.indent as IndentOption).client : null,
+                ['companyName'],
+              ) || '—'}
+            </Info>
+            <Info label="Shipper">
+              {nameOf(
+                detail.salesContract && typeof detail.salesContract === 'object'
+                  ? (detail.salesContract as { supplier?: unknown }).supplier
+                  : null,
+                ['companyName'],
+              ) || '—'}
+            </Info>
+            <Info label="Product">
+              {[
+                ...new Set(
+                  [
+                    ...(detail.lines || []).map((line) => nameOf(line.product, ['name'])),
+                    ...((detail.indent && typeof detail.indent === 'object'
+                      ? (detail.indent as IndentOption).lines
+                      : []) || []
+                    ).map((line) => nameOf(line.product, ['name'])),
+                  ].filter((name) => name && name !== '—'),
+                ),
+              ].join(', ') || '—'}
+            </Info>
+            <Info label="LC">{lcNumberOf(detail) || '—'}</Info>
+            <Info label="Vessel">{detail.vesselName || '—'}</Info>
+            <Info label="B/L">{detail.blNumber || '—'}</Info>
+            <Info label="Shipment date">{formatDate(detail.shipmentDate || detail.etd)}</Info>
+            <Info label="ETA">{formatDate(detail.eta)}</Info>
+            <Info label="Port of loading">{detail.portOfLoading || '—'}</Info>
+            <Info label="Port of discharge">{detail.portOfDischarge || '—'}</Info>
+            <Info label="Quantity">
+              {detail.shippedQuantity != null
+                ? `${fmtQty(detail.shippedQuantity)} ${detail.shippedQuantityUnit || 'MT'}`
+                : '—'}
+            </Info>
+            <div className="span-2">
+              <Info label="Notes">{detail.notes || '—'}</Info>
+            </div>
+          </div>
+        </Modal>
+      ) : null}
     </>
   )
 }

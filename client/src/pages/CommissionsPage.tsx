@@ -8,6 +8,9 @@ import { useToast } from '@/context/ToastContext'
 import { useDebouncedValue } from '@/hooks/useDebouncedValue'
 import { Modal } from '@/components/ui/Modal'
 import { Field } from '@/components/ui/Field'
+import { SearchableSelect } from '@/components/SearchableSelect'
+import { useSelection } from '@/hooks/useSelection'
+import { apiForm } from '@/api/client'
 import { formatDate, formatMoney, nameOf, toDateInput } from '@/lib/utils'
 import {
   PAYMENT_METHODS,
@@ -29,12 +32,18 @@ type CommissionPayment = {
   reference?: string
   notes?: string
   currency?: string
+  account?: string
+  fxRate?: number
+  amountPkr?: number
+  taxDeduction?: number
+  document?: string | null
+  groupId?: string
 }
 
 type Commission = {
   _id: string
   commissionNumber?: string
-  type?: 'client' | 'supplier' | string
+  type?: 'client' | 'supplier' | 'broker' | string
   status?: string
   partyLabel?: string
   description?: string
@@ -51,6 +60,7 @@ type Commission = {
   indent?: unknown
   client?: unknown
   supplier?: unknown
+  broker?: unknown
   payments?: CommissionPayment[]
 }
 
@@ -83,6 +93,8 @@ export default function CommissionsPage() {
   const [search, setSearch] = useState('')
   const [typeFilter, setTypeFilter] = useState('')
   const [statusFilter, setStatusFilter] = useState('')
+  const [supplierFilter, setSupplierFilter] = useState('')
+  const [suppliers, setSuppliers] = useState<Array<{ _id: string; companyName?: string }>>([])
   const debouncedSearch = useDebouncedValue(search, 300)
 
   // Edit dialog
@@ -98,7 +110,12 @@ export default function CommissionsPage() {
     method: 'TT',
     reference: '',
     notes: '',
+    account: '',
+    fxRate: '',
+    taxDeduction: '',
   })
+  const [payFile, setPayFile] = useState<File | null>(null)
+  const [consolidated, setConsolidated] = useState(false)
   const [paySaving, setPaySaving] = useState(false)
 
   const loadSummary = useCallback(async () => {
@@ -113,6 +130,7 @@ export default function CommissionsPage() {
     const params = new URLSearchParams()
     if (typeFilter) params.set('type', typeFilter)
     if (statusFilter) params.set('status', statusFilter)
+    if (supplierFilter) params.set('supplier', supplierFilter)
     if (debouncedSearch.trim()) params.set('q', debouncedSearch.trim())
     const qs = params.toString()
     try {
@@ -123,7 +141,7 @@ export default function CommissionsPage() {
     } catch (e) {
       toast(errMsg(e, 'Failed to load commissions'), 'error')
     }
-  }, [typeFilter, statusFilter, debouncedSearch, toast])
+  }, [typeFilter, statusFilter, supplierFilter, debouncedSearch, toast])
 
   useEffect(() => {
     let cancelled = false
@@ -139,6 +157,12 @@ export default function CommissionsPage() {
   useEffect(() => {
     void loadSummary()
   }, [loadSummary])
+
+  useEffect(() => {
+    api<unknown>('/api/suppliers')
+      .then((data) => setSuppliers(asList(data)))
+      .catch(() => setSuppliers([]))
+  }, [])
 
   const refresh = useCallback(async () => {
     await Promise.all([loadItems(), loadSummary()])
@@ -192,15 +216,21 @@ export default function CommissionsPage() {
   }
 
   const payCommission = useMemo(() => items.find((c) => c._id === payId) || null, [items, payId])
+  const selection = useSelection(items)
 
   const openPayments = (c: Commission) => {
+    setConsolidated(false)
     setPayId(c._id)
+    setPayFile(null)
     setPayForm({
       amount: toNum(c.balance) > 0 ? String(Math.round(toNum(c.balance) * 100) / 100) : '',
       paymentDate: todayInput(),
       method: 'TT',
       reference: '',
       notes: '',
+      account: '',
+      fxRate: '',
+      taxDeduction: '',
     })
   }
 
@@ -211,30 +241,47 @@ export default function CommissionsPage() {
 
   const handlePaymentSubmit = async (e: FormEvent) => {
     e.preventDefault()
-    if (!payCommission || paySaving) return
+    if (paySaving) return
+    if (!consolidated && !payCommission) return
     if (!(toNum(payForm.amount) > 0)) return toast('Payment amount must be greater than 0.', 'error')
     if (!payForm.paymentDate) return toast('Select a payment date.', 'error')
+    if (!payForm.account.trim()) return toast('Enter the account the commission came to or was paid from.', 'error')
     setPaySaving(true)
     try {
-      const res = await api<{ commission?: Commission }>(`/api/commissions/${payCommission._id}/payments`, {
-        method: 'POST',
-        body: JSON.stringify({
-          amount: Number(payForm.amount),
-          paymentDate: payForm.paymentDate,
-          method: payForm.method,
-          reference: payForm.reference.trim() || undefined,
-          notes: payForm.notes.trim() || undefined,
-        }),
-      })
+      const fd = new FormData()
+      fd.append('amount', String(Number(payForm.amount)))
+      fd.append('paymentDate', payForm.paymentDate)
+      fd.append('method', payForm.method)
+      fd.append('reference', payForm.reference.trim())
+      fd.append('notes', payForm.notes.trim())
+      fd.append('account', payForm.account.trim())
+      fd.append('fxRate', payForm.fxRate)
+      fd.append('taxDeduction', payForm.taxDeduction || '0')
+      if (payFile) fd.append('document', payFile)
+      if (consolidated) {
+        fd.append('commissionIds', selection.selectedIds.join(','))
+        await apiForm('/api/commissions/payments/consolidated', fd, 'POST')
+        toast('Consolidated receipt recorded', 'success')
+        selection.clear()
+        setConsolidated(false)
+        setPayId(null)
+        await refresh()
+        return
+      }
+      const res = await apiForm<{ commission?: Commission }>(`/api/commissions/${payCommission!._id}/payments`, fd, 'POST')
       toast('Payment recorded', 'success')
       await refresh()
       const bal = toNum(res?.commission?.balance)
+      setPayFile(null)
       setPayForm({
         amount: bal > 0 ? String(Math.round(bal * 100) / 100) : '',
         paymentDate: todayInput(),
         method: payForm.method,
         reference: '',
         notes: '',
+        account: payForm.account,
+        fxRate: payForm.fxRate,
+        taxDeduction: '',
       })
     } catch (err) {
       toast(errMsg(err, 'Failed to record payment'), 'error')
@@ -268,10 +315,35 @@ export default function CommissionsPage() {
   }
 
   const partyLabel = (c: Commission) =>
-    c.partyLabel || nameOf(c.client, ['companyName']) || nameOf(c.supplier, ['companyName'])
+    c.partyLabel || nameOf(c.client, ['companyName']) || nameOf(c.supplier, ['companyName']) || nameOf(c.broker, ['name', 'companyName'])
 
-  /** Both supplier commission and client margin are paid TO Tri Brothers (received from party). */
-  const directionLabel = (_c: Commission) => 'Receive'
+  const directionLabel = (c: Commission) => (c.type === 'broker' ? 'Pay' : 'Receive')
+
+  const selectedCommissions = items.filter((c) => selection.has(c._id))
+  const canConsolidate =
+    selectedCommissions.length >= 2 &&
+    selectedCommissions.every((c) => c.status !== 'Cancelled' && c.status !== 'Paid') &&
+    new Set(selectedCommissions.map((c) => c.type)).size === 1 &&
+    new Set(selectedCommissions.map((c) => c.currency || 'USD')).size === 1 &&
+    new Set(selectedCommissions.map((c) => partyLabel(c))).size === 1
+
+  const openConsolidated = () => {
+    if (!canConsolidate) return toast('Select unpaid commissions for the same party, type, and currency.', 'error')
+    const balance = selectedCommissions.reduce((sum, c) => sum + toNum(c.balance), 0)
+    setConsolidated(true)
+    setPayId(selectedCommissions[0]._id)
+    setPayFile(null)
+    setPayForm({
+      amount: balance > 0 ? String(Math.round(balance * 100) / 100) : '',
+      paymentDate: todayInput(),
+      method: 'TT',
+      reference: '',
+      notes: '',
+      account: '',
+      fxRate: '',
+      taxDeduction: '',
+    })
+  }
 
   const currencies = summary.currencies || []
   const unpaidCount = currencies.reduce((s, c) => s + (c.unpaid || 0), 0)
@@ -335,17 +407,34 @@ export default function CommissionsPage() {
             />
           </div>
           <div className="toolbar-group toolbar-compact">
-            <label htmlFor="comTypeFilter">Source</label>
-            <select
+            <label htmlFor="comTypeFilter">Commission</label>
+            <SearchableSelect
               id="comTypeFilter"
               value={typeFilter}
-              onChange={(e) => setTypeFilter(e.target.value)}
-              aria-label="Filter by commission source"
-            >
-              <option value="">All sources</option>
-              <option value="client">From client</option>
-              <option value="supplier">From supplier</option>
-            </select>
+              onChange={setTypeFilter}
+              placeholder="All commissions"
+              searchPlaceholder="Search commission type…"
+              options={[
+                { value: '', label: 'All commissions' },
+                { value: 'client', label: 'Client commission' },
+                { value: 'supplier', label: 'Supplier commission' },
+                { value: 'broker', label: 'Broker commission' },
+              ]}
+            />
+          </div>
+          <div className="toolbar-group toolbar-compact">
+            <label htmlFor="comSupplierFilter">Supplier</label>
+            <SearchableSelect
+              id="comSupplierFilter"
+              value={supplierFilter}
+              onChange={setSupplierFilter}
+              placeholder="All suppliers"
+              searchPlaceholder="Search suppliers…"
+              options={[
+                { value: '', label: 'All suppliers' },
+                ...suppliers.map((s) => ({ value: s._id, label: s.companyName || s._id })),
+              ]}
+            />
           </div>
           <div className="toolbar-group toolbar-compact">
             <label htmlFor="comStatusFilter">Status</label>
@@ -373,6 +462,28 @@ export default function CommissionsPage() {
         </div>
       </div>
 
+      <div className="bulk-actions">
+        <button
+          type="button"
+          className="btn btn-secondary btn-sm"
+          disabled={selection.count === 0}
+          onClick={() => window.open(`/api/commissions/letter?ids=${selection.selectedIds.join(',')}`, '_blank')}
+        >
+          Commission letter
+        </button>
+        {canEdit ? (
+          <button
+            type="button"
+            className="btn btn-secondary btn-sm"
+            disabled={!canConsolidate}
+            onClick={openConsolidated}
+          >
+            Consolidated receipt
+          </button>
+        ) : null}
+        <div className={`selected-count${selection.count ? ' has-selection' : ''}`}>Selected: {selection.count}</div>
+      </div>
+
       {loading ? (
         <div className="loading-block">Loading commissions…</div>
       ) : (
@@ -380,6 +491,17 @@ export default function CommissionsPage() {
           <table>
             <thead>
               <tr>
+                <th className="checkbox-col">
+                  <input
+                    type="checkbox"
+                    title="Select all"
+                    checked={selection.allSelected}
+                    ref={(el) => {
+                      if (el) el.indeterminate = selection.someSelected
+                    }}
+                    onChange={() => selection.toggleAll()}
+                  />
+                </th>
                 <th>#</th>
                 <th>Type</th>
                 <th>From</th>
@@ -397,7 +519,7 @@ export default function CommissionsPage() {
             <tbody>
               {items.length === 0 ? (
                 <tr>
-                  <td colSpan={12}>
+                  <td colSpan={13}>
                     <div className="empty-state">
                       No commissions found.
                       {canEdit ? ' Use Sync to generate them from contracts & indents.' : ''}
@@ -410,13 +532,16 @@ export default function CommissionsPage() {
                   const dir = directionLabel(c)
                   return (
                     <tr key={c._id}>
+                      <td className="checkbox-col">
+                        <input type="checkbox" checked={selection.has(c._id)} onChange={() => selection.toggle(c._id)} />
+                      </td>
                       <td>
                         <strong>{c.commissionNumber || '—'}</strong>
                       </td>
                       <td>
                         <span className="badge badge-success">{dir}</span>
                         <div style={{ fontSize: 11, color: 'var(--text-muted)', marginTop: 2 }}>
-                          {c.type === 'supplier' ? 'From supplier' : 'From client'}
+                          {c.type === 'supplier' ? 'Supplier' : c.type === 'broker' ? 'Broker' : 'Client'}
                         </div>
                       </td>
                       <td>{sourceLabel(c)}</td>
@@ -440,6 +565,7 @@ export default function CommissionsPage() {
                                   : 'View receipts',
                               onClick: () => openPayments(c),
                             },
+                            { label: 'Letter', onClick: () => window.open(`/api/commissions/${c._id}/letter`, '_blank') },
                             { label: 'Edit', hidden: !canEdit, onClick: () => openEdit(c) },
                           ]}
                         />
@@ -510,7 +636,7 @@ export default function CommissionsPage() {
 
       {payCommission && (
         <Modal
-          title={`Receipts — ${payCommission.commissionNumber || ''}`}
+          title={consolidated ? 'Consolidated receipt' : `Receipts — ${payCommission.commissionNumber || ''}`}
           onClose={closePayments}
           footer={
             <>
@@ -530,7 +656,9 @@ export default function CommissionsPage() {
             return (
               <>
                 <p style={{ color: 'var(--text-secondary)', marginBottom: 12 }}>
-                  {partyLabel(payCommission)} · {sourceLabel(payCommission)}{' '}
+                  {consolidated
+                    ? `${selectedCommissions.length} commissions for ${partyLabel(payCommission)}`
+                    : `${partyLabel(payCommission)} · ${sourceLabel(payCommission)}`}{' '}
                   <span className={badgeClassForStatus(payCommission.status)}>{payCommission.status}</span>
                 </p>
                 <div className="kpi-row" style={{ marginBottom: 14 }}>
@@ -563,6 +691,9 @@ export default function CommissionsPage() {
                           <th>Method</th>
                           <th>Reference</th>
                           <th>Amount</th>
+                          <th>Account</th>
+                          <th>PKR</th>
+                          <th>Tax</th>
                           {canDelete && <th />}
                         </tr>
                       </thead>
@@ -573,6 +704,9 @@ export default function CommissionsPage() {
                             <td>{p.method || '—'}</td>
                             <td>{p.reference || '—'}</td>
                             <td>{formatMoney(p.amount, p.currency || cur)}</td>
+                            <td>{p.account || '—'}</td>
+                            <td>{p.amountPkr ? formatMoney(p.amountPkr, 'PKR') : '—'}</td>
+                            <td>{p.taxDeduction ? formatMoney(p.taxDeduction, p.currency || cur) : '—'}</td>
                             {canDelete && (
                               <td>
                                 <button
@@ -636,6 +770,44 @@ export default function CommissionsPage() {
                           onChange={(e) => setPayForm((f) => ({ ...f, reference: e.target.value }))}
                           placeholder="Optional"
                         />
+                      </Field>
+                      <Field label="Account" htmlFor="cpay-account" required>
+                        <input
+                          id="cpay-account"
+                          value={payForm.account}
+                          onChange={(e) => setPayForm((f) => ({ ...f, account: e.target.value }))}
+                          placeholder="Account the commission came to or was paid from"
+                          required
+                        />
+                      </Field>
+                      <Field label="Dollar to PKR" htmlFor="cpay-fx">
+                        <input
+                          id="cpay-fx"
+                          type="number"
+                          min="0"
+                          step="any"
+                          value={payForm.fxRate}
+                          onChange={(e) => setPayForm((f) => ({ ...f, fxRate: e.target.value }))}
+                          placeholder="PKR per 1 unit"
+                        />
+                      </Field>
+                      <Field label="Tax deduction" htmlFor="cpay-tax">
+                        <input
+                          id="cpay-tax"
+                          type="number"
+                          min="0"
+                          step="0.01"
+                          value={payForm.taxDeduction}
+                          onChange={(e) => setPayForm((f) => ({ ...f, taxDeduction: e.target.value }))}
+                        />
+                      </Field>
+                      <Field label="Commission document" htmlFor="cpay-doc">
+                        <input id="cpay-doc" type="file" onChange={(e) => setPayFile(e.target.files?.[0] || null)} />
+                        {payFile ? (
+                          <button type="button" className="action-btn" onClick={() => setPayFile(null)}>
+                            Remove {payFile.name}
+                          </button>
+                        ) : null}
                       </Field>
                       <Field label="Notes" htmlFor="cpay-notes" className="span-2">
                         <input

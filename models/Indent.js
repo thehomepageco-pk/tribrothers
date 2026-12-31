@@ -28,6 +28,9 @@ const indentSchema = new mongoose.Schema(
     client: { type: mongoose.Schema.Types.ObjectId, ref: 'Client' },
     clientNtnNumber: { type: String, default: '', trim: true },
     broker: { type: mongoose.Schema.Types.ObjectId, ref: 'Broker', default: null },
+    /** How the broker is paid: a rate per metric ton, or a percent of indent value. */
+    brokerCommissionBasis: { type: String, enum: ['per_ton', 'percentage'], default: 'per_ton' },
+    brokerCommissionRate: { type: Number, default: 0, min: 0 },
     brokerCommission: { type: Number, default: 0, min: 0 },
     brokerCommissionCurrency: { type: String, default: 'USD', trim: true, uppercase: true },
     documents: [{ type: String }],

@@ -8,6 +8,8 @@ import { useConfirm } from '@/context/ConfirmContext'
 import { useToast } from '@/context/ToastContext'
 import { Modal } from '@/components/ui/Modal'
 import { Field } from '@/components/ui/Field'
+import { Info } from '@/components/ui/Info'
+import { useSelection } from '@/hooks/useSelection'
 import { formatDate, formatMoney, idOf, nameOf, toDateInput } from '@/lib/utils'
 import {
   PAYMENT_METHODS,
@@ -158,6 +160,7 @@ export default function InvoicesPage() {
     reference: '',
   })
   const [paySaving, setPaySaving] = useState(false)
+  const [detail, setDetail] = useState<Invoice | null>(null)
   const paramsHandled = useRef(false)
 
   const loadInvoices = useCallback(async () => {
@@ -511,6 +514,8 @@ export default function InvoicesPage() {
     })
   }, [invoices, search, statusFilter])
 
+  const selection = useSelection(filtered)
+
   const totalsByCurrency = useMemo(() => {
     const map = new Map<string, { total: number; paid: number; balance: number }>()
     for (const i of invoices) {
@@ -587,6 +592,21 @@ export default function InvoicesPage() {
         </div>
       </div>
 
+      <div className="bulk-actions">
+        <button
+          type="button"
+          className="btn btn-secondary btn-sm"
+          disabled={selection.count !== 1}
+          onClick={() => {
+            const inv = filtered.find((x) => x._id === selection.selectedIds[0])
+            if (inv) setDetail(inv)
+          }}
+        >
+          View
+        </button>
+        <div className={`selected-count${selection.count ? ' has-selection' : ''}`}>Selected: {selection.count}</div>
+      </div>
+
       {loading ? (
         <div className="loading-block">Loading invoices…</div>
       ) : (
@@ -594,6 +614,17 @@ export default function InvoicesPage() {
           <table>
             <thead>
               <tr>
+                <th className="checkbox-col">
+                  <input
+                    type="checkbox"
+                    title="Select all"
+                    checked={selection.allSelected}
+                    ref={(el) => {
+                      if (el) el.indeterminate = selection.someSelected
+                    }}
+                    onChange={() => selection.toggleAll()}
+                  />
+                </th>
                 <th>Invoice #</th>
                 <th>Client</th>
                 <th>Date</th>
@@ -608,7 +639,7 @@ export default function InvoicesPage() {
             <tbody>
               {filtered.length === 0 ? (
                 <tr>
-                  <td colSpan={9}>
+                  <td colSpan={10}>
                     <div className="empty-state">
                       {invoices.length ? 'No invoices match your filters.' : 'No invoices yet.'}
                     </div>
@@ -619,7 +650,10 @@ export default function InvoicesPage() {
                   const cur = inv.currency || 'USD'
                   const canPay = canEdit && inv.status !== 'Cancelled' && toNum(inv.balance) > 0.0001
                   return (
-                    <tr key={inv._id}>
+                    <tr key={inv._id} onClick={() => setDetail(inv)} style={{ cursor: 'pointer' }}>
+                      <td className="checkbox-col" onClick={(e) => e.stopPropagation()}>
+                        <input type="checkbox" checked={selection.has(inv._id)} onChange={() => selection.toggle(inv._id)} />
+                      </td>
                       <td>
                         <strong>{inv.invoiceNumber || '—'}</strong>
                         <div style={{ color: 'var(--text-muted)', fontSize: 12 }}>
@@ -640,7 +674,7 @@ export default function InvoicesPage() {
                       <td>{formatMoney(inv.subtotal, cur)}</td>
                       <td>{formatMoney(inv.paidAmount, cur)}</td>
                       <td>{formatMoney(inv.balance, cur)}</td>
-                      <td>
+                      <td onClick={(e) => e.stopPropagation()}>
                         <div className="row-actions">
                           <button type="button" className="action-btn" onClick={() => printInvoice(inv._id)}>
                             Print
@@ -1009,6 +1043,21 @@ export default function InvoicesPage() {
           })()}
         </Modal>
       )}
+
+      {detail ? (
+        <Modal title={`Invoice ${detail.invoiceNumber || ''}`} onClose={() => setDetail(null)} large>
+          <div className="form-grid">
+            <Info label="Client">{nameOf(detail.client, ['companyName'])}</Info>
+            <Info label="Date">{formatDate(detail.invoiceDate)}</Info>
+            <Info label="Due">{formatDate(detail.dueDate)}</Info>
+            <Info label="Status">{detail.status || 'Draft'}</Info>
+            <Info label="Total">{formatMoney(detail.subtotal, detail.currency || 'USD')}</Info>
+            <Info label="Paid">{formatMoney(detail.paidAmount, detail.currency || 'USD')}</Info>
+            <Info label="Balance">{formatMoney(detail.balance, detail.currency || 'USD')}</Info>
+            <Info label="Contract">{nameOf(detail.salesContract, ['contractNumber'])}</Info>
+          </div>
+        </Modal>
+      ) : null}
     </>
   )
 }

@@ -60,14 +60,16 @@ const {
   enrichCommission,
   enrichCommissions,
   syncIndentCommission,
+  syncBrokerCommission,
   syncSupplierCommission,
   syncAllCommissions,
   removeIndentCommission,
   removeSupplierCommission,
   deriveIndentCommissionFields,
 } = require('./lib/commission-sync');
-const { computeIndentCommissionDetails } = require('./lib/commission-calc');
+const { computeIndentCommissionDetails, computeBrokerCommission } = require('./lib/commission-calc');
 const { buildIndentPrintHtml } = require('./lib/indent-print');
+const { buildCommissionLetterHtml } = require('./lib/commission-letter');
 const CURRENCIES = require('./lib/currencies');
 const { requireAuth, requireAdmin, requirePermission, requireAnyPermission, sessionHasPermission, getAdminOverrideStatus, DEFAULT_OVERRIDE_MS } = require('./middleware/auth');
 const { escapeHtml } = require('./lib/escape-html');
@@ -3854,11 +3856,19 @@ async function resolveIndentParties(body, existing = null) {
       out.broker = null;
     }
   }
-  if (body.brokerCommission !== undefined) {
-    out.brokerCommission = Math.max(0, Number(body.brokerCommission) || 0);
+  if (body.brokerCommissionBasis !== undefined) {
+    out.brokerCommissionBasis = body.brokerCommissionBasis === 'percentage' ? 'percentage' : 'per_ton';
+  }
+  if (body.brokerCommissionRate !== undefined || body.brokerCommission !== undefined) {
+    out.brokerCommissionRate = Math.max(0, Number(body.brokerCommissionRate != null ? body.brokerCommissionRate : body.brokerCommission) || 0);
   }
   if (body.brokerCommissionCurrency !== undefined) {
     out.brokerCommissionCurrency = String(body.brokerCommissionCurrency || 'USD').trim().toUpperCase();
+  }
+  if ((body.brokerId !== undefined || body.broker !== undefined) && !out.broker) {
+    out.brokerCommissionBasis = 'per_ton';
+    out.brokerCommissionRate = 0;
+    out.brokerCommission = 0;
   }
   delete out.clientDoc;
   return { parties: out };
@@ -3873,11 +3883,11 @@ app.get('/api/sales-contracts', requirePermission('quotes'), async (req, res) =>
     if (req.query.page || req.query.limit) {
       const [items, total] = await Promise.all([query.skip(skip).limit(limit), SalesContract.countDocuments()]);
       const enriched = await enrichSalesContractsWithBalance(items);
-      return res.json(paginatedResponse(enriched, total, page, limit));
+      return res.json(paginatedResponse(hideStaffMargin(req, enriched, 'contract'), total, page, limit));
     }
     const items = await query;
     const enriched = await enrichSalesContractsWithBalance(items);
-    res.json(enriched);
+    res.json(hideStaffMargin(req, enriched, 'contract'));
   } catch (err) {
     console.error('❌ Error fetching sales contracts:', err);
     res.status(500).json({ error: err.message });
@@ -3888,7 +3898,7 @@ app.get('/api/sales-contracts/:id', requirePermission('quotes'), async (req, res
   try {
     const doc = await SalesContract.findById(req.params.id).populate(salesContractPopulateQuery());
     if (!doc) return res.status(404).json({ error: 'Sales contract not found' });
-    res.json(await enrichSalesContractWithBalance(doc));
+    res.json(hideStaffMargin(req, await enrichSalesContractWithBalance(doc), 'contract'));
   } catch (err) {
     console.error('❌ Error fetching sales contract:', err);
     res.status(500).json({ error: err.message });
@@ -3934,7 +3944,7 @@ app.post('/api/sales-contracts', requirePermission('quotes'), canEdit, salesCont
       brandName: String(body.brandName || '').trim(),
       portOfShipment: String(body.portOfShipment || '').trim(),
       portOfDischarge: String(body.portOfDischarge || '').trim(),
-      supplierCommissionPerMt: Math.max(0, Number(body.supplierCommissionPerMt) || 0),
+      supplierCommissionPerMt: isStaffUser(req) ? 0 : Math.max(0, Number(body.supplierCommissionPerMt) || 0),
       supplierCommissionCurrency: String(body.supplierCommissionCurrency || body.priceCurrency || 'USD').trim().toUpperCase(),
       supplierBank: bankResult.bank,
       supplierBankAccountId: bankResult.bankAccountId || undefined,
@@ -4003,7 +4013,7 @@ app.put('/api/sales-contracts/:id', requirePermission('quotes'), canEdit, salesC
     if (body.brandName !== undefined) update.brandName = String(body.brandName || '').trim();
     if (body.portOfShipment !== undefined) update.portOfShipment = String(body.portOfShipment || '').trim();
     if (body.portOfDischarge !== undefined) update.portOfDischarge = String(body.portOfDischarge || '').trim();
-    if (body.supplierCommissionPerMt !== undefined) {
+    if (!isStaffUser(req) && body.supplierCommissionPerMt !== undefined) {
       update.supplierCommissionPerMt = Math.max(0, Number(body.supplierCommissionPerMt) || 0);
     }
     if (body.supplierCommissionCurrency !== undefined) {
@@ -4079,6 +4089,78 @@ app.delete('/api/sales-contracts/:id', requirePermission('quotes'), canDelete, a
 });
 
 // --- INDENT ROUTES ---
+
+function isStaffUser(req) {
+  return String(req.session?.role || 'staff') === 'staff';
+}
+
+function dateKey(value) {
+  if (!value) return '';
+  const d = value instanceof Date ? value : new Date(value);
+  if (Number.isNaN(d.getTime())) return '';
+  return d.toISOString().slice(0, 10);
+}
+
+function hideStaffMargin(req, payload, kind) {
+  if (!isStaffUser(req) || payload == null) return payload;
+  const stripContract = (contract) => {
+    if (!contract || typeof contract !== 'object') return contract;
+    const next = { ...contract };
+    delete next.supplierCommissionPerMt;
+    delete next.supplierCommissionCurrency;
+    return next;
+  };
+  const stripIndent = (indent) => {
+    if (!indent || typeof indent !== 'object') return indent;
+    const next = { ...indent };
+    delete next.commissionTotal;
+    delete next.clientCommissionPerMt;
+    delete next.clientCommissionCurrency;
+    delete next.commissionPerMt;
+    delete next.commissionCurrency;
+    if (next.salesContract && typeof next.salesContract === 'object') {
+      next.salesContract = stripContract(next.salesContract);
+    }
+    return next;
+  };
+  if (Array.isArray(payload)) {
+    return payload.map((item) => (kind === 'indent' ? stripIndent(item) : stripContract(item)));
+  }
+  return kind === 'indent' ? stripIndent(payload) : stripContract(payload);
+}
+
+function applyBrokerCommissionFields(target, body, indentLike) {
+  const basis = body.brokerCommissionBasis === 'percentage' || target.brokerCommissionBasis === 'percentage'
+    ? (body.brokerCommissionBasis || target.brokerCommissionBasis || 'per_ton')
+    : (body.brokerCommissionBasis || target.brokerCommissionBasis || 'per_ton');
+  const normalizedBasis = basis === 'percentage' ? 'percentage' : 'per_ton';
+  const rate = body.brokerCommissionRate !== undefined
+    ? Math.max(0, Number(body.brokerCommissionRate) || 0)
+    : Math.max(0, Number(body.brokerCommission != null ? body.brokerCommission : target.brokerCommissionRate) || 0);
+  const calc = computeBrokerCommission({
+    ...indentLike,
+    brokerCommissionBasis: normalizedBasis,
+    brokerCommissionRate: rate,
+    brokerCommissionCurrency: body.brokerCommissionCurrency || target.brokerCommissionCurrency || indentLike.sellingPriceCurrency,
+  });
+  target.brokerCommissionBasis = normalizedBasis;
+  target.brokerCommissionRate = calc.rate;
+  target.brokerCommission = calc.amount;
+  if (body.brokerCommissionCurrency !== undefined) {
+    target.brokerCommissionCurrency = String(body.brokerCommissionCurrency || 'USD').trim().toUpperCase();
+  } else if (!target.brokerCommissionCurrency) {
+    target.brokerCommissionCurrency = calc.currency;
+  }
+  return target;
+}
+
+function lastShipmentDateError(lastDate, contractDate) {
+  if (!lastDate || !contractDate) return '';
+  if (dateKey(lastDate) && dateKey(contractDate) && dateKey(lastDate) < dateKey(contractDate)) {
+    return 'Last date of shipment cannot be before the contract date.';
+  }
+  return '';
+}
 
 function applyIndentBalance(doc, contract) {
   const obj = doc && doc.toObject ? doc.toObject() : { ...doc };
@@ -4214,7 +4296,7 @@ app.get('/api/indents', requirePermission('quotes'), async (req, res) => {
       .populate('lines.product', 'name hsCode')
       .sort({ indentDate: -1, createdAt: -1 });
     const enriched = await enrichIndentsWithBalance(items);
-    res.json(enriched);
+    res.json(hideStaffMargin(req, enriched, 'indent'));
   } catch (err) {
     console.error('❌ Error fetching indents:', err);
     res.status(500).json({ error: err.message });
@@ -4230,7 +4312,7 @@ app.get('/api/indents/:id', requirePermission('quotes'), async (req, res) => {
       .populate('lines.client', 'companyName ntnNumber email contactPersons')
       .populate('lines.product', 'name hsCode');
     if (!doc) return res.status(404).json({ error: 'Indent not found' });
-    res.json(await enrichIndentWithBalance(doc));
+    res.json(hideStaffMargin(req, await enrichIndentWithBalance(doc), 'indent'));
   } catch (err) {
     console.error('❌ Error fetching indent:', err);
     res.status(500).json({ error: err.message });
@@ -4275,6 +4357,8 @@ app.post('/api/indents', requirePermission('quotes'), canEdit, async (req, res) 
     const indentNumber = String(body.indentNumber || '').trim() || await nextIndentNumber();
     const indentDate = body.indentDate ? new Date(body.indentDate) : new Date();
     if (Number.isNaN(indentDate.getTime())) return res.status(400).json({ error: 'Invalid indent date' });
+    const shipDateError = lastShipmentDateError(body.lastDateOfShipment, check.contract.contractDate);
+    if (shipDateError) return res.status(400).json({ error: shipDateError });
 
     const sellingPricePerMt = Math.max(0, Number(body.sellingPricePerMt) || 0)
       || averageIndentSellingPrice(check.normalized);
@@ -4295,12 +4379,19 @@ app.post('/api/indents', requirePermission('quotes'), canEdit, async (req, res) 
       remarks: String(body.remarks || '').trim(),
       lastDateOfShipment: body.lastDateOfShipment ? new Date(body.lastDateOfShipment) : undefined,
       lastDateOfNegotiation: body.lastDateOfNegotiation ? new Date(body.lastDateOfNegotiation) : undefined,
-      portOfShipment: String(body.portOfShipment || check.contract.portOfShipment || '').trim(),
-      portOfDischarge: String(body.portOfDischarge || check.contract.portOfDischarge || '').trim(),
+      portOfShipment: String(check.contract.portOfShipment || body.portOfShipment || '').trim(),
+      portOfDischarge: String(check.contract.portOfDischarge || body.portOfDischarge || '').trim(),
       sellingPricePerMt,
       sellingPriceCurrency,
       ...commFields,
     });
+    applyBrokerCommissionFields(indent, body, {
+      lines: check.normalized,
+      sellingPricePerMt,
+      sellingPriceCurrency,
+      brokerCommissionCurrency: indent.brokerCommissionCurrency,
+    });
+    await indent.save();
 
     await syncIndentCommission(indent._id);
 
@@ -4317,7 +4408,7 @@ app.post('/api/indents', requirePermission('quotes'), canEdit, async (req, res) 
       quantity: sumIndentLineQty(check.normalized),
     });
 
-    res.status(201).json({ message: '✅ Indent saved', indent: await enrichIndentWithBalance(populated) });
+    res.status(201).json({ message: '✅ Indent saved', indent: hideStaffMargin(req, await enrichIndentWithBalance(populated), 'indent') });
   } catch (err) {
     if (err && err.code === 11000) {
       return res.status(409).json({ error: 'An indent with this number already exists' });
@@ -4333,10 +4424,13 @@ app.put('/api/indents/:id', requirePermission('quotes'), canEdit, async (req, re
     const existing = await Indent.findById(req.params.id);
     if (!existing) return res.status(404).json({ error: 'Indent not found' });
     const body = req.body || {};
-    const contractId = body.salesContractId || body.salesContract || existing.salesContract;
+    const requestedContract = body.salesContractId || body.salesContract;
+    if (requestedContract && String(requestedContract) !== String(existing.salesContract)) {
+      return res.status(400).json({ error: 'The sales contract on an indent cannot be changed.' });
+    }
+    const contractId = existing.salesContract;
 
     const update = {};
-    if (body.salesContractId || body.salesContract) update.salesContract = contractId;
     if (body.indentNumber !== undefined) update.indentNumber = String(body.indentNumber).trim();
     if (body.indentDate !== undefined) update.indentDate = new Date(body.indentDate);
     if (body.notes !== undefined) update.notes = String(body.notes || '').trim();
@@ -4347,8 +4441,12 @@ app.put('/api/indents/:id', requirePermission('quotes'), canEdit, async (req, re
     if (body.lastDateOfNegotiation !== undefined) {
       update.lastDateOfNegotiation = body.lastDateOfNegotiation ? new Date(body.lastDateOfNegotiation) : null;
     }
-    if (body.portOfShipment !== undefined) update.portOfShipment = String(body.portOfShipment || '').trim();
-    if (body.portOfDischarge !== undefined) update.portOfDischarge = String(body.portOfDischarge || '').trim();
+    const contractForDates = await SalesContract.findById(contractId).select('contractDate portOfShipment portOfDischarge');
+    const nextLastShip = body.lastDateOfShipment !== undefined ? body.lastDateOfShipment : existing.lastDateOfShipment;
+    const shipDateError = lastShipmentDateError(nextLastShip, contractForDates?.contractDate);
+    if (shipDateError) return res.status(400).json({ error: shipDateError });
+    update.portOfShipment = String(contractForDates?.portOfShipment || existing.portOfShipment || '').trim();
+    update.portOfDischarge = String(contractForDates?.portOfDischarge || existing.portOfDischarge || '').trim();
     if (body.sellingPricePerMt !== undefined) update.sellingPricePerMt = Math.max(0, Number(body.sellingPricePerMt) || 0);
     if (body.sellingPriceCurrency !== undefined) {
       update.sellingPriceCurrency = String(body.sellingPriceCurrency || 'USD').trim().toUpperCase();
@@ -4395,6 +4493,13 @@ app.put('/api/indents/:id', requirePermission('quotes'), canEdit, async (req, re
     const contractDoc = await SalesContract.findById(contractId);
     Object.assign(update, deriveIndentCommissionFields(mergedForComm, contractDoc));
 
+    applyBrokerCommissionFields(update, { ...existing.toObject(), ...body, ...update }, {
+      lines: update.lines || existing.lines,
+      sellingPricePerMt: update.sellingPricePerMt != null ? update.sellingPricePerMt : existing.sellingPricePerMt,
+      sellingPriceCurrency: update.sellingPriceCurrency || existing.sellingPriceCurrency,
+      brokerCommissionCurrency: update.brokerCommissionCurrency || existing.brokerCommissionCurrency,
+    });
+
     const updated = await Indent.findByIdAndUpdate(req.params.id, { $set: update }, { new: true })
       .populate(indentPopulateSpec())
       .populate('client', 'companyName ntnNumber')
@@ -4407,8 +4512,12 @@ app.put('/api/indents/:id', requirePermission('quotes'), canEdit, async (req, re
     });
 
     await syncIndentCommission(updated._id);
+    await LetterOfCredit.updateMany(
+      { indent: updated._id },
+      { $set: { lcShipmentDate: updated.lastDateOfShipment || null, negotiationDate: updated.lastDateOfNegotiation || null } },
+    );
 
-    res.json({ message: '✅ Indent updated', indent: await enrichIndentWithBalance(updated) });
+    res.json({ message: '✅ Indent updated', indent: hideStaffMargin(req, await enrichIndentWithBalance(updated), 'indent') });
   } catch (err) {
     if (err && err.code === 11000) {
       return res.status(409).json({ error: 'An indent with this number already exists' });
@@ -4423,12 +4532,14 @@ app.delete('/api/indents/:id', requirePermission('quotes'), canDelete, async (re
   try {
     const deleted = await Indent.findById(req.params.id);
     if (!deleted) return res.status(404).json({ error: 'Indent not found' });
-    const commission = await Commission.findOne({ indent: deleted._id }).select('_id').lean();
+    const indentCommissions = await Commission.find({ indent: deleted._id }).select('_id').lean();
     const [shipmentCount, lcCount, invoiceCount, commissionPaymentCount] = await Promise.all([
       Shipment.countDocuments({ indent: deleted._id }),
       LetterOfCredit.countDocuments({ indent: deleted._id }),
       Invoice.countDocuments({ indent: deleted._id }),
-      commission ? CommissionPayment.countDocuments({ commission: commission._id }) : 0,
+      indentCommissions.length
+        ? CommissionPayment.countDocuments({ commission: { $in: indentCommissions.map((c) => c._id) } })
+        : 0,
     ]);
     if (shipmentCount) {
       return res.status(409).json({ error: 'Cannot delete an indent that has shipments. Delete the shipments first.' });
@@ -4506,8 +4617,8 @@ app.post('/api/indents/:id/email', requirePermission('quotes'), canEmail, async 
 function shipmentPopulate() {
   return [
     { path: 'salesContract', populate: [{ path: 'supplier', select: 'companyName' }, { path: 'productLines.product', select: 'name hsCode' }] },
-    { path: 'indent', select: 'indentNumber indentDate sellingPricePerMt sellingPriceCurrency' },
-    { path: 'letterOfCredit', select: 'lcNumber status indent' },
+    { path: 'indent', select: 'indentNumber indentDate client portOfShipment portOfDischarge lines', populate: [{ path: 'client', select: 'companyName' }, { path: 'lines.product', select: 'name' }] },
+    { path: 'letterOfCredit', select: 'lcNumber indent' },
     { path: 'lines.client', select: 'companyName' },
     { path: 'lines.product', select: 'name hsCode' },
     { path: 'lots.lines.client', select: 'companyName' },
@@ -4673,10 +4784,10 @@ function applyShipmentFields(target, body, contract, files, existing = null) {
     target.shipmentType = body.shipmentType || contract?.shipmentType || existing?.shipmentType || '';
   }
   if (body.portOfLoading !== undefined || !existing) {
-    target.portOfLoading = String(body.portOfLoading || existing?.portOfLoading || contract?.portOfShipment || '').trim();
+    target.portOfLoading = String(contract?.portOfShipment || body.portOfLoading || existing?.portOfLoading || '').trim();
   }
   if (body.portOfDischarge !== undefined || !existing) {
-    target.portOfDischarge = String(body.portOfDischarge || existing?.portOfDischarge || contract?.portOfDischarge || '').trim();
+    target.portOfDischarge = String(contract?.portOfDischarge || body.portOfDischarge || existing?.portOfDischarge || '').trim();
   }
   if (body.shippedQuantity !== undefined || !existing) {
     if (body.shippedQuantity !== undefined && body.shippedQuantity !== '') {
@@ -4717,9 +4828,15 @@ function applyShipmentFields(target, body, contract, files, existing = null) {
   const bl = resolveShipmentFile(files, 'blFile');
   const shippingDocs = resolveShipmentFile(files, 'shippingDocsFile') || resolveShipmentFile(files, 'packingListFile');
   if (bl) target.blFile = bl;
+  else if (existing && (body.keepBlFile === 'false' || body.keepBlFile === false || body.removeBlFile === '1')) {
+    target.blFile = null;
+  }
   if (shippingDocs) {
     target.shippingDocsFile = shippingDocs;
     target.packingListFile = shippingDocs;
+  } else if (existing && (body.keepShippingDocsFile === 'false' || body.keepShippingDocsFile === false || body.removeShippingDocsFile === '1')) {
+    target.shippingDocsFile = null;
+    target.packingListFile = null;
   }
   return target;
 }
@@ -4967,6 +5084,10 @@ app.post('/api/shipments', requirePermission('quotes'), canEdit, salesContractUp
       indent: indentId || undefined,
       shipmentNumber,
     }, body, contract, req.files, null);
+    if (indentDoc) {
+      payload.portOfLoading = String(indentDoc.portOfShipment || contract.portOfShipment || '').trim();
+      payload.portOfDischarge = String(indentDoc.portOfDischarge || contract.portOfDischarge || '').trim();
+    }
 
     // LC (optional): multiple lots of the same indent may share one LC.
     const lcId = body.letterOfCredit || body.letterOfCreditId;
@@ -5027,6 +5148,9 @@ app.put('/api/shipments/:id', requirePermission('quotes'), canEdit, salesContrac
     if ((body.salesContract || body.salesContractId) && !isHexObjectId(body.salesContract || body.salesContractId)) {
       return res.status(400).json({ error: 'Select a valid sales contract' });
     }
+    if (indentId && existing.indent && String(indentId) !== String(existing.indent)) {
+      return res.status(400).json({ error: 'The indent on a shipment cannot be changed.' });
+    }
     if (indentId) {
       const indentDoc = await Indent.findById(indentId);
       if (!indentDoc) return res.status(404).json({ error: 'Indent not found' });
@@ -5042,6 +5166,13 @@ app.put('/api/shipments/:id', requirePermission('quotes'), canEdit, salesContrac
 
     const contract = await SalesContract.findById(existing.salesContract);
     applyShipmentFields(existing, body, contract, req.files, existing);
+    if (existing.indent) {
+      const indentPorts = await Indent.findById(existing.indent).select('portOfShipment portOfDischarge').lean();
+      if (indentPorts) {
+        existing.portOfLoading = String(indentPorts.portOfShipment || contract?.portOfShipment || existing.portOfLoading || '').trim();
+        existing.portOfDischarge = String(indentPorts.portOfDischarge || contract?.portOfDischarge || existing.portOfDischarge || '').trim();
+      }
+    }
 
     const lcId = body.letterOfCredit !== undefined || body.letterOfCreditId !== undefined
       ? (body.letterOfCredit ?? body.letterOfCreditId)
@@ -5545,7 +5676,25 @@ function commissionPopulate() {
     { path: 'indent', select: 'indentNumber indentDate sellingPricePerMt sellingPriceCurrency' },
     { path: 'client', select: 'companyName' },
     { path: 'supplier', select: 'companyName' },
+    { path: 'broker', select: 'name companyName' },
   ];
+}
+
+function commissionPaymentUpload(req, res, next) {
+  if (req.is('multipart/form-data')) return upload.single('document')(req, res, next);
+  next();
+}
+
+function paymentMoneyFields(body, file) {
+  const fxRate = Math.max(0, Number(body.fxRate) || 0);
+  const amount = Number(body.amount) || 0;
+  return {
+    account: String(body.account || '').trim(),
+    fxRate,
+    amountPkr: fxRate > 0 ? Math.round(amount * fxRate * 100) / 100 : 0,
+    taxDeduction: Math.max(0, Number(body.taxDeduction) || 0),
+    document: file ? file.filename : null,
+  };
 }
 
 app.post('/api/commissions/sync', requirePermission('quotes'), canEdit, async (req, res) => {
@@ -5585,8 +5734,11 @@ app.get('/api/commissions/summary', requirePermission('quotes'), async (req, res
 app.get('/api/commissions', requirePermission('quotes'), async (req, res) => {
   try {
     const filter = {};
-    if (req.query.type === 'client' || req.query.type === 'supplier') filter.type = req.query.type;
+    if (req.query.type === 'client' || req.query.type === 'supplier' || req.query.type === 'broker') filter.type = req.query.type;
     if (req.query.status) filter.status = req.query.status;
+    if (req.query.supplier && isHexObjectId(req.query.supplier)) filter.supplier = req.query.supplier;
+    if (req.query.client && isHexObjectId(req.query.client)) filter.client = req.query.client;
+    if (req.query.broker && isHexObjectId(req.query.broker)) filter.broker = req.query.broker;
     const items = await Commission.find(filter)
       .populate(commissionPopulate())
       .sort({ earnedDate: -1, createdAt: -1 });
@@ -5605,6 +5757,35 @@ app.get('/api/commissions', requirePermission('quotes'), async (req, res) => {
       })
       : enriched;
     res.json(filtered);
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.get('/api/commissions/letter', requirePermission('quotes'), async (req, res) => {
+  try {
+    const ids = String(req.query.ids || '')
+      .split(',')
+      .map((id) => id.trim())
+      .filter((id) => isHexObjectId(id));
+    if (!ids.length) return res.status(400).json({ error: 'Select at least one commission' });
+    const docs = await Commission.find({ _id: { $in: ids } }).populate(commissionPopulate());
+    const enriched = await enrichCommissions(docs);
+    if (!enriched.length) return res.status(404).json({ error: 'Commission not found' });
+    res.setHeader('Content-Type', 'text/html');
+    res.send(buildCommissionLetterHtml(enriched, { consolidated: enriched.length > 1 }));
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.get('/api/commissions/:id/letter', requirePermission('quotes'), async (req, res) => {
+  try {
+    const doc = await Commission.findById(req.params.id).populate(commissionPopulate());
+    if (!doc) return res.status(404).json({ error: 'Commission not found' });
+    const enriched = await enrichCommission(doc);
+    res.setHeader('Content-Type', 'text/html');
+    res.send(buildCommissionLetterHtml([enriched]));
   } catch (err) {
     res.status(500).json({ error: err.message });
   }
@@ -5640,7 +5821,73 @@ app.put('/api/commissions/:id', requirePermission('quotes'), canEdit, async (req
   }
 });
 
-app.post('/api/commissions/:id/payments', requirePermission('quotes'), canEdit, async (req, res) => {
+app.post('/api/commissions/payments/consolidated', requirePermission('quotes'), canEdit, commissionPaymentUpload, async (req, res) => {
+  try {
+    const body = req.body || {};
+    const ids = String(body.commissionIds || '')
+      .split(',')
+      .map((id) => id.trim())
+      .filter((id) => isHexObjectId(id));
+    if (ids.length < 2) return res.status(400).json({ error: 'Select at least two commissions for a consolidated receipt' });
+    const commissions = await Commission.find({ _id: { $in: ids } });
+    if (commissions.length !== ids.length) return res.status(404).json({ error: 'One or more commissions were not found' });
+    const types = new Set(commissions.map((c) => c.type));
+    const currencies = new Set(commissions.map((c) => String(c.currency || 'USD').toUpperCase()));
+    const parties = new Set(commissions.map((c) => String(c.client || c.supplier || c.broker || c.partyLabel || '')));
+    if (types.size !== 1 || currencies.size !== 1 || parties.size !== 1) {
+      return res.status(400).json({ error: 'Consolidated commission must be the same type, party, and currency' });
+    }
+    if (commissions.some((c) => c.status === 'Cancelled')) {
+      return res.status(400).json({ error: 'Cannot pay a cancelled commission' });
+    }
+    const enriched = await enrichCommissions(commissions);
+    enriched.sort((a, b) => new Date(a.earnedDate || 0) - new Date(b.earnedDate || 0));
+    const outstanding = enriched.reduce((sum, c) => sum + (Number(c.balance) || 0), 0);
+    const amount = Number(body.amount);
+    if (!(amount > 0)) return res.status(400).json({ error: 'Payment amount must be greater than 0' });
+    if (amount - outstanding > 0.0001) {
+      return res.status(400).json({ error: 'Payment amount cannot exceed the combined outstanding balance' });
+    }
+    const groupId = `CG-${Date.now()}`;
+    const money = paymentMoneyFields(body, req.file);
+    let remaining = amount;
+    const payments = [];
+    for (const commission of enriched) {
+      if (remaining <= 0.0001) break;
+      const take = Math.min(remaining, Number(commission.balance) || 0);
+      if (!(take > 0)) continue;
+      const share = amount > 0 ? take / amount : 0;
+      const payment = await CommissionPayment.create({
+        commission: commission._id,
+        amount: Math.round(take * 100) / 100,
+        currency: String(commission.currency || 'USD').trim().toUpperCase(),
+        paymentDate: body.paymentDate ? new Date(body.paymentDate) : new Date(),
+        method: body.method || 'TT',
+        reference: String(body.reference || '').trim(),
+        notes: String(body.notes || '').trim(),
+        account: money.account,
+        fxRate: money.fxRate,
+        amountPkr: money.fxRate > 0 ? Math.round(take * money.fxRate * 100) / 100 : 0,
+        taxDeduction: Math.round(money.taxDeduction * share * 100) / 100,
+        document: money.document,
+        groupId,
+      });
+      payments.push(payment);
+      const doc = commissions.find((c) => String(c._id) === String(commission._id));
+      if (doc) {
+        const fresh = await enrichCommission(doc);
+        doc.status = fresh.status;
+        await doc.save();
+      }
+      remaining -= take;
+    }
+    res.status(201).json({ groupId, payments });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.post('/api/commissions/:id/payments', requirePermission('quotes'), canEdit, commissionPaymentUpload, async (req, res) => {
   try {
     const commission = await Commission.findById(req.params.id);
     if (!commission) return res.status(404).json({ error: 'Commission not found' });
@@ -5653,6 +5900,7 @@ app.post('/api/commissions/:id/payments', requirePermission('quotes'), canEdit, 
     if (amount - outstanding > 0.0001) {
       return res.status(400).json({ error: 'Payment amount cannot exceed the outstanding balance' });
     }
+    const money = paymentMoneyFields(body, req.file);
     const payment = await CommissionPayment.create({
       commission: commission._id,
       amount,
@@ -5661,6 +5909,7 @@ app.post('/api/commissions/:id/payments', requirePermission('quotes'), canEdit, 
       method: body.method || 'TT',
       reference: String(body.reference || '').trim(),
       notes: String(body.notes || '').trim(),
+      ...money,
     });
     const enriched = await enrichCommission(commission);
     commission.status = enriched.status;

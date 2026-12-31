@@ -3,6 +3,7 @@ const path = require('path');
 const LetterOfCredit = require('../models/LetterOfCredit');
 const Indent = require('../models/Indent');
 const Supplier = require('../models/Supplier');
+const Shipment = require('../models/Shipment');
 const { requirePermission } = require('../middleware/auth');
 const { applyDocumentUpdates, safeUnlink } = require('../lib/entity-documents');
 
@@ -132,12 +133,39 @@ module.exports = function createLcRouter({ upload, uploadsDir }) {
     };
   }
 
+  async function shipmentLockIds(lcIds, indentIds) {
+    const shipments = await Shipment.find({
+      $or: [
+        { letterOfCredit: { $in: lcIds } },
+        { indent: { $in: indentIds } },
+      ],
+    })
+      .select('letterOfCredit indent')
+      .lean();
+    const lockedLc = new Set();
+    const lockedIndent = new Set(shipments.map((s) => String(s.indent || '')).filter(Boolean));
+    for (const shipment of shipments) {
+      if (shipment.letterOfCredit) lockedLc.add(String(shipment.letterOfCredit));
+    }
+    return { lockedLc, lockedIndent };
+  }
+
+  async function lcIsLocked(lc) {
+    const indentId = lc.indent && (lc.indent._id || lc.indent);
+    const shipment = await Shipment.findOne({
+      $or: [{ letterOfCredit: lc._id }, ...(indentId ? [{ indent: indentId }] : [])],
+    })
+      .select('_id')
+      .lean();
+    return !!shipment;
+  }
+
   router.get('/', requirePermission('quotes'), async (req, res) => {
     try {
       const items = await LetterOfCredit.find()
         .populate({
           path: 'indent',
-          select: 'indentNumber client salesContract',
+          select: 'indentNumber client salesContract lastDateOfShipment lastDateOfNegotiation',
           populate: [
             { path: 'client', select: 'companyName' },
             {
@@ -149,7 +177,16 @@ module.exports = function createLcRouter({ upload, uploadsDir }) {
         })
         .sort({ createdAt: -1 })
         .lean();
-      res.json(items);
+      const lcIds = items.map((item) => item._id);
+      const indentIds = items.map((item) => item.indent && (item.indent._id || item.indent)).filter(Boolean);
+      const { lockedLc, lockedIndent } = await shipmentLockIds(lcIds, indentIds);
+      res.json(items.map((item) => {
+        const indentId = item.indent && (item.indent._id || item.indent);
+        return {
+          ...item,
+          shipmentLocked: lockedLc.has(String(item._id)) || lockedIndent.has(String(indentId || '')),
+        };
+      }));
     } catch (err) {
       res.status(500).json({ error: err.message });
     }
@@ -166,6 +203,8 @@ module.exports = function createLcRouter({ upload, uploadsDir }) {
         supplier: indent.salesContract?.supplier || null,
         contractNumber: indent.salesContract?.contractNumber || '',
         currency: indent.salesContract?.priceCurrency || indent.sellingPriceCurrency || 'USD',
+        lcShipmentDate: indent.lastDateOfShipment || null,
+        negotiationDate: indent.lastDateOfNegotiation || null,
         ...bank,
       });
     } catch (err) {
@@ -189,7 +228,7 @@ module.exports = function createLcRouter({ upload, uploadsDir }) {
         })
         .lean();
       if (!doc) return res.status(404).json({ error: 'LC not found' });
-      res.json(doc);
+      res.json({ ...doc, shipmentLocked: await lcIsLocked(doc) });
     } catch (err) {
       res.status(500).json({ error: err.message });
     }
@@ -227,8 +266,8 @@ module.exports = function createLcRouter({ upload, uploadsDir }) {
       const doc = await LetterOfCredit.create({
         indent: indentId,
         lcNumber,
-        lcShipmentDate: body.lcShipmentDate || null,
-        negotiationDate: body.negotiationDate || null,
+        lcShipmentDate: indent.lastDateOfShipment || null,
+        negotiationDate: indent.lastDateOfNegotiation || null,
         lcValue: Number(body.lcValue) || 0,
         currency: String(body.currency || bank.currency || indent.salesContract?.priceCurrency || 'USD')
           .trim()
@@ -236,7 +275,7 @@ module.exports = function createLcRouter({ upload, uploadsDir }) {
         openingBank: String(body.openingBank || '').trim(),
         supplierBank: supplierBankLabel,
         supplierBankAccountId: savedBank.bankAccountId || null,
-        status: body.status || 'Draft',
+        status: 'Open',
         notes: String(body.notes || '').trim(),
         documents,
       });
@@ -263,22 +302,25 @@ module.exports = function createLcRouter({ upload, uploadsDir }) {
     try {
       const existing = await LetterOfCredit.findById(req.params.id);
       if (!existing) return res.status(404).json({ error: 'LC not found' });
+      if (await lcIsLocked(existing)) {
+        return res.status(409).json({ error: 'This letter of credit cannot be changed because a shipment has already been made.' });
+      }
       const body = req.body || {};
-      if (body.indent || body.indentId) existing.indent = body.indent || body.indentId;
+      // Indent is fixed after the LC is created. Dates always follow that indent.
       if (body.lcNumber != null) {
         const lcNumber = String(body.lcNumber).trim();
         if (!lcNumber) return res.status(400).json({ error: 'LC number is required' });
         existing.lcNumber = lcNumber;
       }
-      if (body.lcShipmentDate !== undefined) existing.lcShipmentDate = body.lcShipmentDate || null;
-      if (body.negotiationDate !== undefined) existing.negotiationDate = body.negotiationDate || null;
+      const indentDates = await Indent.findById(existing.indent).select('lastDateOfShipment lastDateOfNegotiation').lean();
+      existing.lcShipmentDate = indentDates?.lastDateOfShipment || null;
+      existing.negotiationDate = indentDates?.lastDateOfNegotiation || null;
       if (body.lcValue != null && body.lcValue !== '') {
         if (!(Number(body.lcValue) >= 0)) return res.status(400).json({ error: 'LC value cannot be negative' });
         existing.lcValue = Number(body.lcValue);
       }
       if (body.currency != null) existing.currency = String(body.currency).trim().toUpperCase();
       if (body.openingBank != null) existing.openingBank = String(body.openingBank).trim();
-      if (body.status != null) existing.status = body.status;
       if (body.notes != null) existing.notes = String(body.notes).trim();
 
       const indentForBank = await hydrateFromIndent(existing.indent);
@@ -332,6 +374,9 @@ module.exports = function createLcRouter({ upload, uploadsDir }) {
     try {
       const existing = await LetterOfCredit.findById(req.params.id);
       if (!existing) return res.status(404).json({ error: 'LC not found' });
+      if (await lcIsLocked(existing)) {
+        return res.status(409).json({ error: 'This letter of credit cannot be deleted because a shipment has already been made.' });
+      }
       for (const f of existing.documents || []) safeUnlink(uploadsDir, f);
       await existing.deleteOne();
       res.json({ ok: true });
@@ -344,6 +389,9 @@ module.exports = function createLcRouter({ upload, uploadsDir }) {
     try {
       const existing = await LetterOfCredit.findById(req.params.id);
       if (!existing) return res.status(404).json({ error: 'LC not found' });
+      if (await lcIsLocked(existing)) {
+        return res.status(409).json({ error: 'This letter of credit cannot be changed because a shipment has already been made.' });
+      }
       const filename = path.basename(req.params.filename);
       existing.documents = (existing.documents || []).filter((d) => d !== filename);
       safeUnlink(uploadsDir, filename);

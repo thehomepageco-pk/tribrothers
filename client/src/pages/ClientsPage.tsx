@@ -716,6 +716,11 @@ export default function ClientsPage() {
             <div className="field">
               <label htmlFor="clientNtnFile">NTN file</label>
               <input id="clientNtnFile" type="file" name="ntnFile" onChange={(e) => setNtnFile(e.target.files?.[0] || null)} />
+              {ntnFile ? (
+                <button type="button" className="action-btn" onClick={() => setNtnFile(null)}>
+                  Remove {ntnFile.name}
+                </button>
+              ) : null}
               <small className="form-hint">Saved as [Client company]-NTN</small>
             </div>
           </div>
